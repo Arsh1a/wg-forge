@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.7] - 2026-08-09
+
+### Fixed
+
+- Firewall ports are never opened outside the web dashboard flow. `wg-forge setup` opened no ports at all, so on a host running ufw or firewalld a fresh install came up with WireGuard listening but unreachable — handshakes just timed out. Setup now opens the WireGuard listen port (UDP) and allows forwarding on the VPN interface, and the nginx flow opens 80/443 before certbot runs, which previously made HTTPS issuance fail on a firewalled host. Both ufw and firewalld are handled; hosts with neither are unaffected. Choosing "no" at the web dashboard prompt no longer skips any of it.
+- Disabling a client corrupted `wg0.conf`. Only the `[Peer]` line was commented out, leaving its `PublicKey` and `AllowedIPs` attached to whatever section came before — silently reassigning them to another peer, or to `[Interface]` for the first client, where it stops `wg-quick` from bringing the interface up at all after a reboot. The whole peer block is now commented as a unit, and blocks left broken by earlier versions are repaired on the next enable/disable/remove.
+- Clients disabled for exceeding their bandwidth limit came back after a reboot. `checklimits` removed the running peer but never updated `wg0.conf`, unlike the expiry path.
+- `wg-forge remove` left a stale peer block behind when the client was disabled, since it only matched the active form.
+- `wg-forge regenerate` could corrupt `clients.conf` when the old public key contained a `/`, and silently re-enabled a disabled client.
+- Concurrent writes to `limits.conf` and `total_bandwidth.conf` could interleave and lose data or leave the file half-written — the 30s `checklimits` timer and the web dashboard write the same files. Writes are now atomic, and overlapping `checklimits` runs are skipped rather than interleaved. This also removes the fixed `/tmp/.wgf_lim` and `/tmp/.wgf_tot` paths, which were writable by any local user while the CLI runs as root.
+- `wg-forge help`, `version`, and `update` no longer fail with "Config not found" before the first `wg-forge setup`.
+- `wg-forge setup` on an already-configured host now asks for confirmation first — it issues a new server key, which orphans every existing client.
+- `wg-forge update` ran `rm -rf build` in whatever directory it happened to be in if the build directory was missing, and continued after a failed `npm install`.
+- `next_ip` returned invalid addresses past `.254` instead of reporting the subnet as full.
+- The web dashboard passed client names, actions, and amounts straight into a shell command string as root. An authenticated user could run arbitrary commands through the add/action/bulk forms; the config download endpoint interpolated the URL name into a filesystem path. Commands now execute without a shell, and names, actions, and amounts are validated.
+- The dashboard login compared credentials with a non-constant-time `===`, and crashed with a 500 instead of failing the login when `web.conf` was unreadable. Expired sessions are now evicted rather than accumulating for the process lifetime.
+- `openssl` is required for the web dashboard but was never installed or checked; without it the secret URL slug and password salt were silently empty.
+
 ## [0.4.6] - 2026-06-30
 
 ### Changed
