@@ -394,12 +394,31 @@ SECRET_PATH="$SECRET_SLUG"
 EOF
     chmod 600 /etc/wg-forge/web.conf
 
-    # Install Node.js if missing
-    if ! command -v node >/dev/null 2>&1; then
+    # Install Node.js when it is missing, too old for the build, or present
+    # without npm. A distro node from apt is often several majors behind and
+    # fails the SvelteKit build with an unhelpful error.
+    local NODE_MAJOR
+    NODE_MAJOR=$(node -v 2>/dev/null | sed 's/^v\([0-9]*\).*/\1/')
+    if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 20 ] || ! command -v npm >/dev/null 2>&1; then
+        local NODE_ARCH
+        case "$(uname -m)" in
+            x86_64)  NODE_ARCH="x64"    ;;
+            aarch64) NODE_ARCH="arm64"  ;;
+            armv7l)  NODE_ARCH="armv7l" ;;
+            *)
+                echo "✗ No Node.js build for $(uname -m) — install Node.js 20+ manually and re-run 'wg-forge setup'"
+                exit 1
+                ;;
+        esac
+
         echo "Installing Node.js..."
         NODE_VERSION="20.14.0"
-        curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" \
-            | tar -xz -C /usr/local --strip-components=1
+        curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" \
+            | tar -xz -C /usr/local --strip-components=1 || {
+                echo "✗ Failed to install Node.js"
+                exit 1
+            }
+        hash -r
         echo "✓ Node.js $(node -v) installed"
     fi
 
@@ -849,9 +868,14 @@ cmd_regenerate() {
 
 cmd_checklimits() {
     # The timer fires every 30s; skip this run rather than let two overlapping
-    # runs interleave their rewrites of limits.conf.
-    exec 9>/var/lock/wg-forge-checklimits.lock
-    flock -n 9 || exit 0
+    # runs interleave their rewrites of limits.conf. The lock is taken on the
+    # limits file itself, read-only — a lock file under /run/lock would be
+    # created in a world-writable directory and truncated by this process.
+    # Without flock, fall through and run unlocked rather than skip silently.
+    if command -v flock >/dev/null 2>&1 && [ -f "$LIMITS_FILE" ]; then
+        exec 9<"$LIMITS_FILE"
+        flock -n 9 || exit 0
+    fi
 
     grep -v "^#" "$CLIENTS_FILE" | while IFS=: read -r NAME PUB IP; do
         local INFO RX TX TOTAL LIM_LINE LIMIT_BYTES LAST STATUS EXPIRY

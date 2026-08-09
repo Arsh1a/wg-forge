@@ -48,22 +48,23 @@ fi
 echo "Downloading wg-forge..."
 curl -fsSL "$BASE_URL/wg-forge"                         -o /usr/local/bin/wg-forge
 curl -fsSL "$BASE_URL/wg-forge-tracker"                 -o /usr/local/bin/wg-forge-tracker
-curl -fsSL "$BASE_URL/wg-forge-tracker.service"         -o /tmp/wg-forge-tracker.service
-curl -fsSL "$BASE_URL/wg-forge-checklimits.service"     -o /tmp/wg-forge-checklimits.service
-curl -fsSL "$BASE_URL/wg-forge-checklimits.timer"       -o /tmp/wg-forge-checklimits.timer
 
 chmod 755 /usr/local/bin/wg-forge
 chmod 755 /usr/local/bin/wg-forge-tracker
 mkdir -p /etc/wg-forge
 
 if [ -d /etc/systemd/system ]; then
-    install -m 644 /tmp/wg-forge-tracker.service     /etc/systemd/system/wg-forge-tracker.service
-    install -m 644 /tmp/wg-forge-checklimits.service /etc/systemd/system/wg-forge-checklimits.service
-    install -m 644 /tmp/wg-forge-checklimits.timer   /etc/systemd/system/wg-forge-checklimits.timer
-    rm -f /tmp/wg-forge-tracker.service /tmp/wg-forge-checklimits.service /tmp/wg-forge-checklimits.timer
+    # Written straight to their destination — staging them under /tmp first let
+    # a pre-planted symlink there redirect a root-owned write.
+    for unit in wg-forge-tracker.service \
+                wg-forge-checklimits.service \
+                wg-forge-checklimits.timer \
+                wg-forge-web.service; do
+        curl -fsSL "$BASE_URL/$unit" -o "/etc/systemd/system/$unit"
+        chmod 644 "/etc/systemd/system/$unit"
+    done
     systemctl daemon-reload
-    # Install web service unit (not started yet — wg-forge setup does that)
-    curl -fsSL "$BASE_URL/wg-forge-web.service" -o /etc/systemd/system/wg-forge-web.service
+    # The web unit is installed but not started — wg-forge setup does that.
     systemctl enable --now wg-forge-tracker
     systemctl enable --now wg-forge-checklimits.timer
     echo "✓ wg-forge-tracker service enabled and started"

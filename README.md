@@ -81,9 +81,11 @@ This is also asked during `wg-forge setup`. Existing clients keep their old rout
 
 - Linux (Debian/Ubuntu/Fedora/RHEL/Arch)
 - Root
-- `curl`, `perl`, `bc` — installed automatically if missing
+- `curl`, `perl`, `bc`, `openssl` — installed automatically if missing
 - WireGuard — installed automatically by `wg-forge setup`
-- Node.js — installed automatically if you opt into the web dashboard
+- Node.js 20+ — installed automatically if you opt into the web dashboard (x86_64, arm64, and armv7l)
+
+`wg-forge setup` opens the WireGuard listen port and allows forwarding on the VPN interface when ufw or firewalld is active. If you run a different firewall, open the port yourself.
 
 ## Files
 
@@ -101,15 +103,17 @@ This is also asked during `wg-forge setup`. Existing clients keep their old rout
 
 ```bash
 # Stop and remove services
-systemctl stop wg-quick@wg0 wg-forge-web wg-forge-checklimits.timer wg-forge-checklimits.service
-systemctl disable wg-quick@wg0 wg-forge-web wg-forge-checklimits.timer wg-forge-checklimits.service
+systemctl stop wg-quick@wg0 wg-forge-web wg-forge-tracker wg-forge-checklimits.timer wg-forge-checklimits.service
+systemctl disable wg-quick@wg0 wg-forge-web wg-forge-tracker wg-forge-checklimits.timer wg-forge-checklimits.service
 rm -f /etc/systemd/system/wg-forge-web.service
+rm -f /etc/systemd/system/wg-forge-tracker.service
 rm -f /etc/systemd/system/wg-forge-checklimits.service
 rm -f /etc/systemd/system/wg-forge-checklimits.timer
 systemctl daemon-reload
 
 # Remove wg-forge files
 rm -f /usr/local/bin/wg-forge
+rm -f /usr/local/bin/wg-forge-tracker
 rm -rf /etc/wg-forge
 rm -rf /opt/wg-forge-web
 
