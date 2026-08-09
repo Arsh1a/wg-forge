@@ -39,7 +39,25 @@ next_ip() {
         local base num
         base=$(echo "$last" | cut -d. -f1-3)
         num=$(echo  "$last" | cut -d. -f4)
+        if [ "$((num+1))" -gt 254 ]; then
+            echo "✗ No addresses left in ${base}.0/24" >&2
+            return 1
+        fi
         echo "$base.$((num+1))"
+    fi
+}
+
+# Replace a file with stdin via a temp file in the same directory, so a crash
+# or a concurrent reader never sees a half-written file.
+atomic_write() {
+    local TARGET=$1 TMP
+    TMP=$(mktemp "${TARGET}.XXXXXX") || return 1
+    if cat > "$TMP"; then
+        chmod --reference="$TARGET" "$TMP" 2>/dev/null || true
+        mv -f "$TMP" "$TARGET"
+    else
+        rm -f "$TMP"
+        return 1
     fi
 }
 
@@ -52,13 +70,63 @@ update_lifetime() {
     NEW=$((OLD + DELTA))
     awk -F: -v n="$NAME" -v v="$NEW" \
         'BEGIN{OFS=":"} $1==n{$2=v} {print}' \
-        "$TOTAL_FILE" > /tmp/.wgf_tot && mv /tmp/.wgf_tot "$TOTAL_FILE"
+        "$TOTAL_FILE" | atomic_write "$TOTAL_FILE"
 }
 
 lim_set_field() {
     awk -F: -v n="$1" -v f="$2" -v v="$3" \
         'BEGIN{OFS=":"} $1==n{$f=v} {print}' \
-        "$LIMITS_FILE" > /tmp/.wgf_lim && mv /tmp/.wgf_lim "$LIMITS_FILE"
+        "$LIMITS_FILE" | atomic_write "$LIMITS_FILE"
+}
+
+# Matches a client's [Peer] block in wg0.conf in every form it can take: active,
+# commented out by disable, or the legacy "# DISABLED" form written before the
+# disable logic commented the whole block.
+peer_block_re() {
+    printf '\\n?(?:# DISABLED\\n)?#?[ ]?\\[Peer\\]\\n#+ \\Q%s\\E\\n#?PublicKey = [^\\n]*\\n#?AllowedIPs = [^\\n]*\\n?' "$1"
+}
+
+peer_conf_remove() {
+    perl -i -0pe "s/$(peer_block_re "$1")//g" "$WG_CONF"
+}
+
+# Rewrite a client's peer block. A "#" prefix comments every line of the block
+# so wg-quick skips the peer after a reboot without losing its details.
+peer_conf_write() {
+    local NAME=$1 PUB=$2 IP=$3 P=${4:-}
+    peer_conf_remove "$NAME"
+    printf '\n%s[Peer]\n# %s\n%sPublicKey = %s\n%sAllowedIPs = %s/32\n' \
+        "$P" "$NAME" "$P" "$PUB" "$P" "${IP%/32}" >> "$WG_CONF"
+}
+
+# Open a port on whichever firewall is active. Silent when none is running.
+open_firewall() {
+    local PORT=$1 PROTO=${2:-tcp}
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+        ufw allow "$PORT/$PROTO" >/dev/null 2>&1 && echo "✓ ufw: $PORT/$PROTO opened"
+    elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+        firewall-cmd --permanent --add-port="$PORT/$PROTO" >/dev/null 2>&1 &&
+            firewall-cmd --reload >/dev/null 2>&1 &&
+            echo "✓ firewalld: $PORT/$PROTO opened"
+    fi
+}
+
+# ufw's default FORWARD policy is DROP, which silently blocks VPN traffic even
+# with the listen port open, and firewalld needs the interface masqueraded.
+allow_forwarding() {
+    local IF=$1
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+        ufw route allow in on "$IF" >/dev/null 2>&1
+        if grep -q '^DEFAULT_FORWARD_POLICY="DROP"' /etc/default/ufw 2>/dev/null; then
+            sed -i 's/^DEFAULT_FORWARD_POLICY="DROP"/DEFAULT_FORWARD_POLICY="ACCEPT"/' /etc/default/ufw
+            ufw reload >/dev/null 2>&1
+        fi
+        echo "✓ ufw: forwarding allowed on $IF"
+    elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+        firewall-cmd --permanent --add-masquerade >/dev/null 2>&1 &&
+            firewall-cmd --reload >/dev/null 2>&1 &&
+            echo "✓ firewalld: masquerade enabled"
+    fi
 }
 
 handshake_age() {
@@ -99,7 +167,7 @@ expiry_remaining() {
     fi
 }
 
-wg_peer_info() { wg show "$WG_INTERFACE" dump | grep "$1"; }
+wg_peer_info() { wg show "$WG_INTERFACE" dump 2>/dev/null | awk -v k="$1" '$1==k'; }
 
 print_qr() {
     local CONF=$1
@@ -135,15 +203,15 @@ EOF
 
 install_wg_deps() {
     if command -v apt-get >/dev/null 2>&1; then
-        apt-get update -qq && apt-get install -y wireguard-tools perl bc curl
+        apt-get update -qq && apt-get install -y wireguard-tools perl bc curl openssl
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y wireguard-tools perl bc curl iptables-nft
+        dnf install -y wireguard-tools perl bc curl openssl iptables-nft
     elif command -v yum >/dev/null 2>&1; then
-        yum install -y wireguard-tools perl bc curl iptables-nft
+        yum install -y wireguard-tools perl bc curl openssl iptables-nft
     elif command -v pacman >/dev/null 2>&1; then
-        pacman -Sy --noconfirm wireguard-tools perl bc curl
+        pacman -Sy --noconfirm wireguard-tools perl bc curl openssl
     else
-        echo "✗ Unsupported package manager — install wireguard-tools, perl, bc, curl manually"
+        echo "✗ Unsupported package manager — install wireguard-tools, perl, bc, curl, openssl manually"
         exit 1
     fi
 }
@@ -155,6 +223,16 @@ cmd_setup() {
     echo ""
 
     [ "$EUID" -ne 0 ] && echo "✗ Run as root" && exit 1
+
+    if [ -f "$CONFIG_FILE" ]; then
+        echo "⚠ wg-forge is already set up."
+        echo "  Running setup again issues a new server key, which orphans every"
+        echo "  existing client — they will all need a fresh config."
+        local CONFIRM
+        read -rp "Continue? [y/N]: " CONFIRM
+        [[ "$CONFIRM" =~ ^[Yy]$ ]] || { echo "Aborted."; exit 1; }
+        echo ""
+    fi
 
     # Install WireGuard if missing
     if ! command -v wg >/dev/null 2>&1; then
@@ -220,6 +298,9 @@ EOF
     # Start WireGuard
     systemctl enable --now "wg-quick@${WG_IF}"
 
+    open_firewall "$WG_PORT" udp
+    allow_forwarding "$WG_IF"
+
     # Save wg-forge config
     cat > "$CONFIG_FILE" <<EOF
 # wg-forge configuration
@@ -261,6 +342,13 @@ EOF
 cmd_setup_web() {
     echo ""
     echo "── Web Dashboard Setup ─────────────────"
+
+    # The secret URL slug and the password salt both come from openssl; without
+    # it they would silently end up empty.
+    if ! command -v openssl >/dev/null 2>&1; then
+        echo "✗ openssl is required for the web dashboard — install it and re-run 'wg-forge setup'"
+        exit 1
+    fi
 
     read -rp "Web UI port                 [8080]: " WEB_PORT; WEB_PORT=${WEB_PORT:-8080}
     read -rp "Admin username              [admin]: " WEB_USER; WEB_USER=${WEB_USER:-admin}
@@ -333,15 +421,12 @@ EOF
     systemctl enable --now wg-forge-web
     echo "✓ Web dashboard started on port $WEB_PORT"
 
-    # Open firewall port if ufw is active and no HTTPS (nginx handles 80/443)
-    if ! [[ "$WANT_HTTPS" =~ ^[Yy]$ ]] && command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
-        ufw allow "$WEB_PORT/tcp" >/dev/null
-        echo "✓ ufw: port $WEB_PORT opened"
-    fi
-
-    # Setup nginx + SSL if requested
+    # Setup nginx + SSL if requested. With HTTPS the dashboard port stays closed
+    # to the outside — nginx proxies to it over loopback.
     if [[ "$WANT_HTTPS" =~ ^[Yy]$ ]]; then
         cmd_setup_nginx "$WEB_DOMAIN" "$WEB_PORT"
+    else
+        open_firewall "$WEB_PORT" tcp
     fi
 
     cmd_web
@@ -392,6 +477,11 @@ EOF
     ln -sf /etc/nginx/sites-available/wg-forge /etc/nginx/sites-enabled/wg-forge
     nginx -t && systemctl reload nginx
 
+    # certbot's HTTP-01 challenge is served over port 80, so both ports have to
+    # be open before it runs or issuance fails.
+    open_firewall 80 tcp
+    open_firewall 443 tcp
+
     certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --email "admin@$DOMAIN" --redirect
     echo "✓ HTTPS configured for $DOMAIN"
 }
@@ -414,7 +504,7 @@ cmd_add() {
     local PRIV PUB IP
     PRIV=$(wg genkey)
     PUB=$(echo "$PRIV" | wg pubkey)
-    IP=$(next_ip)
+    IP=$(next_ip) || exit 1
 
     mkdir -p /etc/wireguard/keys
     printf "%s" "$PRIV" > "/etc/wireguard/keys/${FULLNAME}.key"
@@ -427,8 +517,7 @@ cmd_add() {
     fi
 
     echo "$FULLNAME:$PUB:$IP/32" >> "$CLIENTS_FILE"
-    printf "\n[Peer]\n# %s\nPublicKey = %s\nAllowedIPs = %s/32\n" \
-        "$FULLNAME" "$PUB" "$IP" >> "$WG_CONF"
+    peer_conf_write "$FULLNAME" "$PUB" "$IP"
 
     local LIMIT_BYTES=0
     [ -n "$LIMIT" ] && LIMIT_BYTES=$(human_to_bytes "$LIMIT")
@@ -476,9 +565,7 @@ cmd_remove() {
     sed -i "/^$NAME:/d" "$CLIENTS_FILE"
     sed -i "/^$NAME:/d" "$LIMITS_FILE"
 
-    perl -i -0pe "s/\n\[Peer\]\n# $NAME\nPublicKey = [^\n]+\nAllowedIPs = [^\n]+//g" "$WG_CONF"
-    perl -i -0pe 's/\[Peer\]\n(?=\[Peer\])//g' "$WG_CONF"
-    perl -i -0pe 's/\[Peer\]\n(?=\[Peer\])//g' "$WG_CONF"
+    peer_conf_remove "$NAME"
 
     rm -f "/etc/wireguard/keys/${NAME}.key"
     echo "✓ Client '$NAME' removed  (bandwidth history preserved)"
@@ -594,14 +681,14 @@ cmd_list() {
 cmd_disable() {
     local NAME=$1
     [ -z "$NAME" ] && echo "Usage: wg-forge disable <n>" && exit 1
-    local LINE PUB
+    local LINE PUB IP
     LINE=$(grep "^$NAME:" "$CLIENTS_FILE")
     [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
     PUB=$(echo "$LINE" | cut -d: -f2)
+    IP=$(echo "$LINE"  | cut -d: -f3)
     wg set "$WG_INTERFACE" peer "$PUB" remove 2>/dev/null
     lim_set_field "$NAME" 4 "disabled"
-    # Comment out peer block in wg0.conf so it stays disabled after reboot
-    perl -i -0pe "s/(\[Peer\]\n# $NAME\n)/# DISABLED\n# \$1/g" "$WG_CONF"
+    peer_conf_write "$NAME" "$PUB" "$IP" "#"
     echo "✓ Client '$NAME' disabled"
 }
 
@@ -616,9 +703,8 @@ cmd_enable() {
     wg set "$WG_INTERFACE" peer "$PUB" allowed-ips "${IP%/32}/32"
     awk -F: -v n="$NAME" \
         'BEGIN{OFS=":"} $1==n{$3="0";$4="active"} {print}' \
-        "$LIMITS_FILE" > /tmp/.wgf_lim && mv /tmp/.wgf_lim "$LIMITS_FILE"
-    # Restore peer block in wg0.conf
-    perl -i -0pe "s/# DISABLED\n# (\[Peer\]\n# $NAME\n)/\$1/g" "$WG_CONF"
+        "$LIMITS_FILE" | atomic_write "$LIMITS_FILE"
+    peer_conf_write "$NAME" "$PUB" "$IP"
     echo "✓ Client '$NAME' enabled and usage reset"
 
     # Warn if the (preserved) expiry is already in the past — checklimits will
@@ -654,6 +740,7 @@ cmd_extend() {
         IP=$(echo "$LINE"  | cut -d: -f3)
         wg set "$WG_INTERFACE" peer "$PUB" allowed-ips "${IP%/32}/32"
         lim_set_field "$NAME" 4 "active"
+        peer_conf_write "$NAME" "$PUB" "$IP"
         echo "✓ Client '$NAME' extended by $EXTRA and re-enabled"
     else
         echo "✓ Client '$NAME' extended by $EXTRA"
@@ -730,9 +817,10 @@ cmd_regenerate() {
     LINE=$(grep "^$NAME:" "$CLIENTS_FILE")
     [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
 
-    local OLD_PUB IP PRIV PUB
+    local OLD_PUB IP PRIV PUB STATUS
     OLD_PUB=$(echo "$LINE" | cut -d: -f2)
     IP=$(echo "$LINE"      | cut -d: -f3)
+    STATUS=$(grep "^$NAME:" "$LIMITS_FILE" | cut -d: -f4)
     PRIV=$(wg genkey)
     PUB=$(echo "$PRIV" | wg pubkey)
 
@@ -740,9 +828,17 @@ cmd_regenerate() {
     chmod 600 "/etc/wireguard/keys/${NAME}.key"
 
     wg set "$WG_INTERFACE" peer "$OLD_PUB" remove 2>/dev/null
-    wg set "$WG_INTERFACE" peer "$PUB" allowed-ips "${IP%/32}/32"
-    sed -i "s/^$NAME:$OLD_PUB:/$NAME:$PUB:/" "$CLIENTS_FILE"
-    sed -i "/# $NAME/{n;s/PublicKey = .*/PublicKey = $PUB/}" "$WG_CONF"
+    # Keys are base64 and can contain "/", so sed needs a delimiter that cannot
+    # appear in one.
+    sed -i "s|^$NAME:$OLD_PUB:|$NAME:$PUB:|" "$CLIENTS_FILE"
+
+    # A disabled client stays disabled across a key rotation.
+    if [ "$STATUS" = "disabled" ]; then
+        peer_conf_write "$NAME" "$PUB" "$IP" "#"
+    else
+        wg set "$WG_INTERFACE" peer "$PUB" allowed-ips "${IP%/32}/32"
+        peer_conf_write "$NAME" "$PUB" "$IP"
+    fi
 
     echo "✓ Client '$NAME' regenerated"
     echo ""
@@ -752,6 +848,11 @@ cmd_regenerate() {
 }
 
 cmd_checklimits() {
+    # The timer fires every 30s; skip this run rather than let two overlapping
+    # runs interleave their rewrites of limits.conf.
+    exec 9>/var/lock/wg-forge-checklimits.lock
+    flock -n 9 || exit 0
+
     grep -v "^#" "$CLIENTS_FILE" | while IFS=: read -r NAME PUB IP; do
         local INFO RX TX TOTAL LIM_LINE LIMIT_BYTES LAST STATUS EXPIRY
         LIM_LINE=$(grep "^$NAME:" "$LIMITS_FILE")
@@ -768,8 +869,7 @@ cmd_checklimits() {
            [ "$STATUS" = "active" ]; then
             wg set "$WG_INTERFACE" peer "$PUB" remove 2>/dev/null
             lim_set_field "$NAME" 4 "disabled"
-            # Comment out peer block in wg0.conf so it stays disabled after reboot
-            perl -i -0pe "s/(\[Peer\]\n# $NAME\n)/# DISABLED\n# \$1/g" "$WG_CONF"
+            peer_conf_write "$NAME" "$PUB" "$IP" "#"
             echo "$(date '+%Y-%m-%d %H:%M:%S') | $NAME disabled - expired" \
                 >> /var/log/wg-forge.log
             continue
@@ -793,7 +893,7 @@ cmd_checklimits() {
             OLD_L=$(grep "^$NAME:" "$TOTAL_FILE" | cut -d: -f2)
             awk -F: -v n="$NAME" -v v="$((OLD_L + DIFF))" \
                 'BEGIN{OFS=":"} $1==n{$2=v} {print}' \
-                "$TOTAL_FILE" > /tmp/.wgf_tot && mv /tmp/.wgf_tot "$TOTAL_FILE"
+                "$TOTAL_FILE" | atomic_write "$TOTAL_FILE"
         fi
 
         # Disable if over limit
@@ -802,6 +902,7 @@ cmd_checklimits() {
            [ "$STATUS" = "active" ]; then
             wg set "$WG_INTERFACE" peer "$PUB" remove 2>/dev/null
             lim_set_field "$NAME" 4 "disabled"
+            peer_conf_write "$NAME" "$PUB" "$IP" "#"
             echo "$(date '+%Y-%m-%d %H:%M:%S') | $NAME disabled - $(bytes_to_human "$TOTAL") used" \
                 >> /var/log/wg-forge.log
         fi
@@ -868,11 +969,14 @@ cmd_update() {
         fi
         rm -rf "$REPO_TMP"
 
+        # Every step below is relative to the build directory, so a failed cd
+        # must abort instead of running rm -rf build in the wrong place.
+        cd /opt/wg-forge-web || { echo "✗ /opt/wg-forge-web is missing"; exit 1; }
         echo "Installing web dependencies..."
-        cd /opt/wg-forge-web && npm install --silent
+        npm install --silent || { echo "✗ npm install failed"; exit 1; }
         echo "Building web dashboard..."
         rm -rf build
-        npm run build --silent
+        npm run build --silent || { echo "✗ Web build failed"; exit 1; }
         echo "✓ Web dashboard built"
 
         systemctl restart wg-forge-web
@@ -961,13 +1065,17 @@ EOF
 # helper functions without loading config or running a command.
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-    if [ "$1" != "setup" ]; then
-        if [ ! -f "$CONFIG_FILE" ]; then
-            echo "✗ Config not found. Run: wg-forge setup"
-            exit 1
-        fi
-        source "$CONFIG_FILE"
-    fi
+    # Commands that must work on a box that has not been set up yet.
+    case "$1" in
+        setup|update|version|--version|-v|help|--help|-h|"") ;;
+        *)
+            if [ ! -f "$CONFIG_FILE" ]; then
+                echo "✗ Config not found. Run: wg-forge setup"
+                exit 1
+            fi
+            source "$CONFIG_FILE"
+            ;;
+    esac
 
     case "$1" in
         setup)       cmd_setup                 ;;

@@ -1,5 +1,5 @@
 import { readFileSync, existsSync } from 'fs';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 
 const CLIENTS_FILE = '/etc/wireguard/clients.conf';
 const LIMITS_FILE  = '/etc/wireguard/limits.conf';
@@ -45,6 +45,7 @@ function readLines(path: string): string[] {
 
 function parseConf(path: string): Record<string, string> {
   const out: Record<string, string> = {};
+  if (!existsSync(path)) return out;
   readFileSync(path, 'utf8').split('\n').forEach((line) => {
     const m = line.match(/^(\w+)="?([^"]*)"?$/);
     if (m) out[m[1]] = m[2];
@@ -71,7 +72,7 @@ function expiryToHuman(epoch: number): string {
 
 function getWgDump(iface: string): string {
   try {
-    return execSync(`wg show ${iface} dump`, { encoding: 'utf8' });
+    return execFileSync('wg', ['show', iface, 'dump'], { encoding: 'utf8' });
   } catch {
     return '';
   }
@@ -172,6 +173,11 @@ export function getClients(): Client[] {
   });
 }
 
-export function runForge(args: string): string {
-  return execSync(`wg-forge ${args}`, { encoding: 'utf8' });
+// Arguments are passed as an argv array rather than a command string so that
+// nothing coming from a request can be interpreted by a shell.
+export function runForge(args: string[]): string {
+  return execFileSync('wg-forge', args, { encoding: 'utf8' });
 }
+
+export const CLIENT_NAME_RE = /^[a-zA-Z0-9._-]+$/;
+export const AMOUNT_RE = /^[0-9]+(\.[0-9]+)?[a-zA-Z]*$/;

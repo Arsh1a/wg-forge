@@ -33,10 +33,11 @@ install_deps() {
 }
 
 MISSING=()
-command -v wg     >/dev/null 2>&1 || MISSING+=(wireguard-tools)
-command -v perl   >/dev/null 2>&1 || MISSING+=(perl)
-command -v bc     >/dev/null 2>&1 || MISSING+=(bc)
-command -v curl   >/dev/null 2>&1 || MISSING+=(curl)
+command -v wg      >/dev/null 2>&1 || MISSING+=(wireguard-tools)
+command -v perl    >/dev/null 2>&1 || MISSING+=(perl)
+command -v bc      >/dev/null 2>&1 || MISSING+=(bc)
+command -v curl    >/dev/null 2>&1 || MISSING+=(curl)
+command -v openssl >/dev/null 2>&1 || MISSING+=(openssl)
 
 if [ ${#MISSING[@]} -gt 0 ]; then
     echo "Installing missing dependencies: ${MISSING[*]}"

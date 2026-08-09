@@ -140,6 +140,115 @@ EOF
   [ "$(next_ip)" = "10.99.0.11" ]
 }
 
+@test "next_ip: fails once the subnet is exhausted" {
+  WG_SUBNET="10.99.0"
+  CLIENTS_FILE="$BATS_TEST_TMPDIR/clients.conf"
+  cat > "$CLIENTS_FILE" <<'EOF'
+# wg-forge data
+alice:PUBA:10.99.0.254/32
+EOF
+  run next_ip
+  [ "$status" -ne 0 ]
+}
+
+# ── peer_conf_write / peer_conf_remove ──────────────────────────
+
+# Writes a two-peer wg0.conf into WG_CONF for the tests below.
+seed_wg_conf() {
+  WG_CONF="$BATS_TEST_TMPDIR/wg0.conf"
+  cat > "$WG_CONF" <<'EOF'
+[Interface]
+Address = 10.99.0.1/24
+ListenPort = 51820
+PrivateKey = SERVERKEY
+EOF
+  peer_conf_write "alice-a1b2c" "PUBA/x+y=" "10.99.0.3"
+  peer_conf_write "bob-d4e5f"   "PUBB/z+w=" "10.99.0.4"
+}
+
+@test "peer_conf_write: appends a peer block per client" {
+  seed_wg_conf
+  [ "$(grep -c '^\[Peer\]' "$WG_CONF")" = "2" ]
+  grep -q '^# alice-a1b2c$'                "$WG_CONF"
+  grep -q '^AllowedIPs = 10.99.0.3/32$'    "$WG_CONF"
+}
+
+@test "peer_conf_write: rewrites in place rather than duplicating" {
+  seed_wg_conf
+  peer_conf_write "alice-a1b2c" "NEWPUB/a+b=" "10.99.0.3"
+  [ "$(grep -c '^\[Peer\]' "$WG_CONF")" = "2" ]
+  [ "$(grep -c 'alice-a1b2c' "$WG_CONF")" = "1" ]
+  grep -q 'PublicKey = NEWPUB/a+b=' "$WG_CONF"
+  ! grep -q 'PUBA/x+y=' "$WG_CONF"
+}
+
+@test "peer_conf_write: the disabled form comments out every line of the block" {
+  seed_wg_conf
+  peer_conf_write "alice-a1b2c" "PUBA/x+y=" "10.99.0.3" "#"
+  grep -q '^#\[Peer\]$'                     "$WG_CONF"
+  grep -q '^#PublicKey = PUBA/x+y=$'        "$WG_CONF"
+  grep -q '^#AllowedIPs = 10.99.0.3/32$'    "$WG_CONF"
+}
+
+@test "peer_conf_write: disabling leaves no key line outside a live [Peer]" {
+  seed_wg_conf
+  peer_conf_write "alice-a1b2c" "PUBA/x+y=" "10.99.0.3" "#"
+  # A half-commented block would leave PublicKey/AllowedIPs attached to the
+  # preceding section, which breaks wg-quick on the next reboot.
+  run awk '/^\[/{sec=$0}
+           /^(PublicKey|AllowedIPs)/{ if (sec != "[Peer]") { bad=1 } }
+           END{exit bad}' "$WG_CONF"
+  [ "$status" -eq 0 ]
+}
+
+@test "peer_conf_write: disabling one client leaves the others active" {
+  seed_wg_conf
+  peer_conf_write "alice-a1b2c" "PUBA/x+y=" "10.99.0.3" "#"
+  [ "$(grep -c '^\[Peer\]' "$WG_CONF")" = "1" ]
+  grep -q '^PublicKey = PUBB/z+w=$' "$WG_CONF"
+}
+
+@test "peer_conf_write: re-enabling restores an active block" {
+  seed_wg_conf
+  peer_conf_write "alice-a1b2c" "PUBA/x+y=" "10.99.0.3" "#"
+  peer_conf_write "alice-a1b2c" "PUBA/x+y=" "10.99.0.3"
+  [ "$(grep -c '^\[Peer\]' "$WG_CONF")" = "2" ]
+  grep -q '^PublicKey = PUBA/x+y=$' "$WG_CONF"
+  ! grep -q '^#PublicKey' "$WG_CONF"
+}
+
+@test "peer_conf_remove: drops an active block and keeps the rest" {
+  seed_wg_conf
+  peer_conf_remove "alice-a1b2c"
+  ! grep -q 'alice-a1b2c' "$WG_CONF"
+  grep -q 'PUBB/z+w=' "$WG_CONF"
+  [ "$(grep -c '^\[Peer\]' "$WG_CONF")" = "1" ]
+}
+
+@test "peer_conf_remove: drops a disabled block" {
+  seed_wg_conf
+  peer_conf_write "alice-a1b2c" "PUBA/x+y=" "10.99.0.3" "#"
+  peer_conf_remove "alice-a1b2c"
+  ! grep -q 'PUBA/x+y=' "$WG_CONF"
+  grep -q 'PUBB/z+w=' "$WG_CONF"
+}
+
+@test "peer_conf_remove: drops the legacy '# DISABLED' block" {
+  seed_wg_conf
+  cat >> "$WG_CONF" <<'EOF'
+
+# DISABLED
+# [Peer]
+# carol-x9y8z
+PublicKey = PUBC/q+r=
+AllowedIPs = 10.99.0.5/32
+EOF
+  peer_conf_remove "carol-x9y8z"
+  ! grep -q 'PUBC/q+r=' "$WG_CONF"
+  ! grep -q 'DISABLED'  "$WG_CONF"
+  grep -q 'PUBB/z+w=' "$WG_CONF"
+}
+
 # ── client_config (DNS is configurable) ─────────────────────────
 
 @test "client_config: uses WG_DNS when set" {

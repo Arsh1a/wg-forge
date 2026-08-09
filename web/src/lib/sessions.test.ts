@@ -4,8 +4,10 @@ import { createHash } from 'crypto';
 // sessions.ts reads /etc/wg-forge/web.conf via fs.readFileSync. We mock the
 // module so tests can drive the conf contents without touching the filesystem.
 const readFileSync = vi.fn();
+const existsSync = vi.fn();
 vi.mock('fs', () => ({
-  readFileSync: (...args: unknown[]) => readFileSync(...args)
+  readFileSync: (...args: unknown[]) => readFileSync(...args),
+  existsSync: (...args: unknown[]) => existsSync(...args)
 }));
 
 import {
@@ -30,6 +32,8 @@ function setConf(conf: Record<string, string>): void {
 
 beforeEach(() => {
   readFileSync.mockReset();
+  existsSync.mockReset();
+  existsSync.mockReturnValue(true);
 });
 
 describe('verifyPassword', () => {

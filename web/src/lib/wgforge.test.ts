@@ -4,14 +4,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // We mock fs + child_process so we can feed it controlled fixtures.
 const readFileSync = vi.fn();
 const existsSync = vi.fn();
-const execSync = vi.fn();
+const execFileSync = vi.fn();
 
 vi.mock('fs', () => ({
   readFileSync: (...args: unknown[]) => readFileSync(...args),
   existsSync: (...args: unknown[]) => existsSync(...args)
 }));
 vi.mock('child_process', () => ({
-  execSync: (...args: unknown[]) => execSync(...args)
+  execFileSync: (...args: unknown[]) => execFileSync(...args)
 }));
 
 import { getConfig, getClients, buildClientConfig } from './wgforge';
@@ -44,8 +44,8 @@ function mockFiles(files: Record<string, string>): void {
 beforeEach(() => {
   readFileSync.mockReset();
   existsSync.mockReset();
-  execSync.mockReset();
-  execSync.mockReturnValue('');
+  execFileSync.mockReset();
+  execFileSync.mockReturnValue('');
 });
 
 describe('getConfig', () => {
@@ -95,12 +95,12 @@ describe('getClients', () => {
     });
     // alice has a live peer (100MB down + 100MB up, handshake 30s ago);
     // bob has no entry in the dump.
-    execSync.mockReturnValue(
+    execFileSync.mockReturnValue(
       IFACE_LINE + '\n' + dumpPeer('PUBKEY_A', nowSec - 30, 100 * MB, 100 * MB) + '\n'
     );
 
     const clients = getClients();
-    expect(execSync).toHaveBeenCalledWith('wg show wg0 dump', expect.anything());
+    expect(execFileSync).toHaveBeenCalledWith('wg', ['show', 'wg0', 'dump'], expect.anything());
 
     const alice = clients.find((c) => c.name === 'alice')!;
     expect(alice).toMatchObject({
@@ -134,7 +134,7 @@ describe('getClients', () => {
       [LIMITS_FILE]: `carol:${GB}:0:active\n`,
       [TOTAL_FILE]: ''
     });
-    execSync.mockReturnValue(dumpPeer('PUBKEY_C', 0, 2 * GB, GB));
+    execFileSync.mockReturnValue(dumpPeer('PUBKEY_C', 0, 2 * GB, GB));
     const carol = getClients()[0];
     expect(carol.usagePct).toBe('100.0');
   });
@@ -146,7 +146,7 @@ describe('getClients', () => {
       [LIMITS_FILE]: '',
       [TOTAL_FILE]: ''
     });
-    execSync.mockImplementation(() => {
+    execFileSync.mockImplementation(() => {
       throw new Error('wg not installed');
     });
     const dave = getClients()[0];
