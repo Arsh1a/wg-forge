@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.8] - 2026-08-09
+
+### Fixed
+
+- The web dashboard could not start on a host that already had Node.js. Setup only installed Node when the `node` command was missing, but the service unit ran `/usr/local/bin/node` — the path Node is installed to — so on a host with a distro or nvm Node the dashboard failed to start with no useful error. The unit now resolves `node` from `PATH`.
+- The bundled Node.js download was hardcoded to `linux-x64`, so opting into the web dashboard on an arm64 or armv7l host (Oracle Cloud, Ampere, Raspberry Pi) installed binaries that could not run. The architecture is now detected, and an unsupported one fails with a clear message instead of a broken install.
+- A Node.js older than 20, or one installed without npm, is now replaced rather than used — the SvelteKit build previously failed partway through with an unrelated-looking error.
+- The installer staged systemd units in `/tmp` before installing them, where a pre-planted symlink could redirect a root-owned write. Units are downloaded straight to `/etc/systemd/system`.
+- `checklimits` took its lock on a file under `/run/lock`, which is world-writable on most systems, and skipped the run entirely when `flock` was unavailable — silently disabling limit and expiry enforcement. It now locks the limits file read-only and runs unlocked if `flock` is missing.
+- Documented the `wg-forge-tracker` service in the uninstall steps; following them previously left the daemon running and its unit and binary installed. Added `openssl` and the Node.js version/architecture requirements.
+
 ## [0.4.7] - 2026-08-09
 
 ### Fixed
