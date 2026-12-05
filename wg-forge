@@ -448,9 +448,9 @@ cmd_setup_web() {
         [ -z "$WEB_DOMAIN" ] && echo "✗ Domain is required for HTTPS" && exit 1
     fi
 
-    # Generate secret path slug (20+ random chars)
+    # Secret path slug: 32 hex characters (128 random bits)
     local SECRET_SLUG
-    SECRET_SLUG=$(openssl rand -base64 18 | tr -dc 'a-z0-9' | head -c 22)
+    SECRET_SLUG=$(openssl rand -hex 16)
 
     # Hash password: salt:sha256(salt+pass)
     local WEB_SALT WEB_HASH
