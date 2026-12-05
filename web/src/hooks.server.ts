@@ -12,11 +12,13 @@ export const handle: Handle = async ({ event, resolve }) => {
     const hasAccess = event.cookies.get('path_token') === secretPath;
 
     if (isGateway) {
-      // Visiting the secret URL — grant access cookie and redirect to app
+      // Visiting the secret URL — grant access cookie and redirect to app.
+      // Lax, because a strict cookie is withheld from the redirect when the
+      // link was opened from another site, which would show a 404.
       event.cookies.set('path_token', secretPath, {
         path: '/',
         httpOnly: true,
-        sameSite: 'strict',
+        sameSite: 'lax',
         secure: event.url.protocol === 'https:',
         maxAge: 60 * 60 * 24 * 30,
       });
