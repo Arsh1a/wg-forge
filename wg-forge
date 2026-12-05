@@ -495,11 +495,13 @@ cmd_setup_web() {
         });') || { echo "✗ Failed to hash the password"; exit 1; }
 
     # Determine origin for CSRF. Behind nginx the dashboard only listens on
-    # loopback, so its port is never reachable directly.
-    local ORIGIN LISTEN_HOST="0.0.0.0"
+    # loopback, so its port is never reachable directly and the client address
+    # header nginx sets can be trusted.
+    local ORIGIN LISTEN_HOST="0.0.0.0" ADDRESS_HEADER=""
     if [[ "$WANT_HTTPS" =~ ^[Yy]$ ]]; then
         ORIGIN="https://$WEB_DOMAIN"
         LISTEN_HOST="127.0.0.1"
+        ADDRESS_HEADER="X-Real-IP"
     else
         ORIGIN="http://${SERVER_IP}:${WEB_PORT}"
     fi
@@ -511,6 +513,7 @@ WEB_PASS_HASH="$WEB_PASS_HASH"
 WEB_DOMAIN="$WEB_DOMAIN"
 PORT="$WEB_PORT"
 HOST="$LISTEN_HOST"
+ADDRESS_HEADER="$ADDRESS_HEADER"
 ORIGIN="$ORIGIN"
 SECRET_PATH="$SECRET_SLUG"
 EOF
@@ -1147,6 +1150,9 @@ cmd_update() {
         if grep -q '^WEB_DOMAIN="[^"]' /etc/wg-forge/web.conf && ! grep -q '^HOST=' /etc/wg-forge/web.conf; then
             echo 'HOST="127.0.0.1"' >> /etc/wg-forge/web.conf
             echo "✓ Dashboard now listens on 127.0.0.1 only (served through nginx)"
+        fi
+        if grep -q '^HOST="127.0.0.1"' /etc/wg-forge/web.conf && ! grep -q '^ADDRESS_HEADER=' /etc/wg-forge/web.conf; then
+            echo 'ADDRESS_HEADER="X-Real-IP"' >> /etc/wg-forge/web.conf
         fi
         cd / || exit 1
         rm -rf /opt/wg-forge-web

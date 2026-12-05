@@ -14,7 +14,10 @@ import {
   verifyPassword,
   createSession,
   validateSession,
-  deleteSession
+  deleteSession,
+  loginBlocked,
+  recordLoginFailure,
+  clearLoginFailures
 } from './sessions';
 
 // Build a hash the way older setups did: <salt>:<sha256(salt + password)>.
@@ -130,5 +133,35 @@ describe('session lifecycle', () => {
     const token = createSession();
     deleteSession(token);
     expect(validateSession(token)).toBe(false);
+  });
+});
+
+describe('login throttling', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('blocks an address after five failures', () => {
+    for (let i = 0; i < 4; i++) recordLoginFailure('10.0.0.1');
+    expect(loginBlocked('10.0.0.1')).toBe(false);
+    recordLoginFailure('10.0.0.1');
+    expect(loginBlocked('10.0.0.1')).toBe(true);
+    expect(loginBlocked('10.0.0.2')).toBe(false);
+  });
+
+  it('unblocks after the lockout period', () => {
+    for (let i = 0; i < 5; i++) recordLoginFailure('10.0.0.3');
+    vi.advanceTimersByTime(15 * 60 * 1000 + 1);
+    expect(loginBlocked('10.0.0.3')).toBe(false);
+  });
+
+  it('clears failures after a successful login', () => {
+    for (let i = 0; i < 4; i++) recordLoginFailure('10.0.0.4');
+    clearLoginFailures('10.0.0.4');
+    recordLoginFailure('10.0.0.4');
+    expect(loginBlocked('10.0.0.4')).toBe(false);
   });
 });

@@ -71,3 +71,30 @@ export function validateSession(token: string | undefined): boolean {
 export function deleteSession(token: string): void {
   sessions.delete(token);
 }
+
+const MAX_LOGIN_FAILURES = 5;
+const LOGIN_LOCKOUT = 15 * 60 * 1000;
+const loginFailures = new Map<string, { count: number; until: number }>();
+
+export function loginBlocked(address: string): boolean {
+  const entry = loginFailures.get(address);
+  if (!entry) return false;
+  if (Date.now() > entry.until) {
+    loginFailures.delete(address);
+    return false;
+  }
+  return entry.count >= MAX_LOGIN_FAILURES;
+}
+
+export function recordLoginFailure(address: string): void {
+  const now = Date.now();
+  for (const [key, entry] of loginFailures) {
+    if (now > entry.until) loginFailures.delete(key);
+  }
+  const count = (loginFailures.get(address)?.count ?? 0) + 1;
+  loginFailures.set(address, { count, until: now + LOGIN_LOCKOUT });
+}
+
+export function clearLoginFailures(address: string): void {
+  loginFailures.delete(address);
+}
