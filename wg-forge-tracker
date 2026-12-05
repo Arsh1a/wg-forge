@@ -21,6 +21,7 @@ fi
 
 get() { grep "^$1:" "$DAT" | cut -d: -f2; }
 put() { sed -i "s/^$1:.*/$1:$2/" "$DAT"; }
+growth() { if [ "$2" -ge "$1" ]; then echo $(( $2 - $1 )); else echo "$2"; fi; }
 
 while true; do
     if [ -f "/sys/class/net/$IFACE/statistics/rx_bytes" ]; then
@@ -29,11 +30,10 @@ while true; do
         LRX=$(get last_rx); LTX=$(get last_tx)
         TRX=$(get total_rx); TTX=$(get total_tx)
 
-        # Guard against counter reset on interface restart
-        if [ "$CRX" -ge "${LRX:-0}" ] && [ "$CTX" -ge "${LTX:-0}" ]; then
-            put total_rx $(( TRX + CRX - ${LRX:-0} ))
-            put total_tx $(( TTX + CTX - ${LTX:-0} ))
-        fi
+        # The counters restart at zero when the interface restarts; count
+        # everything since then rather than dropping it.
+        put total_rx $(( ${TRX:-0} + $(growth "${LRX:-0}" "$CRX") ))
+        put total_tx $(( ${TTX:-0} + $(growth "${LTX:-0}" "$CTX") ))
 
         put last_rx "$CRX"
         put last_tx "$CTX"

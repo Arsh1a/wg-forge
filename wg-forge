@@ -1046,6 +1046,18 @@ cmd_total() {
     local GRAND
     GRAND=$(grep -v "^#" "$TOTAL_FILE" | awk -F: '{s+=$2} END{print s+0}')
     printf "  %-24s %s\n" "GRAND TOTAL:" "$(bytes_to_human "$GRAND")"
+
+    local DAT=/etc/wg-forge/bandwidth.dat
+    if [ -f "$DAT" ]; then
+        local RX TX
+        RX=$(grep '^total_rx:' "$DAT" | cut -d: -f2)
+        TX=$(grep '^total_tx:' "$DAT" | cut -d: -f2)
+        echo ""
+        printf "  %-24s %s (received %s, sent %s)\n" "INTERFACE TOTAL:" \
+            "$(bytes_to_human "$(( ${RX:-0} + ${TX:-0} ))")" \
+            "$(bytes_to_human "${RX:-0}")" "$(bytes_to_human "${TX:-0}")"
+        echo "  Counted by wg-forge-tracker, including removed clients."
+    fi
 }
 
 # Copy into place through a temp file in the destination directory, so a
