@@ -436,8 +436,8 @@ cmd_setup_web() {
 
     read -rp "Web UI port                 [8080]: " WEB_PORT; WEB_PORT=${WEB_PORT:-8080}
     read -rp "Admin username              [admin]: " WEB_USER; WEB_USER=${WEB_USER:-admin}
-    read -rsp "Admin password: " WEB_PASS; echo
-    read -rsp "Confirm password: " WEB_PASS2; echo
+    IFS= read -rsp "Admin password: " WEB_PASS; echo
+    IFS= read -rsp "Confirm password: " WEB_PASS2; echo
     [ "$WEB_PASS" != "$WEB_PASS2" ] && echo "✗ Passwords do not match" && exit 1
     [ -z "$WEB_PASS" ] && echo "✗ Password cannot be empty" && exit 1
 
