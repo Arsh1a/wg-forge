@@ -4,7 +4,7 @@
 #  https://github.com/Arsh1a/wg-forge
 # ─────────────────────────────────────────────
 
-VERSION="0.4.8"
+VERSION="0.4.9"
 CONFIG_FILE="/etc/wg-forge/config.conf"
 LOCK_FILE="/etc/wg-forge/lock"
 

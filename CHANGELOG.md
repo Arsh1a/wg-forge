@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.9] - 2026-12-05
+
+### Changed
+
+- Bandwidth usage now persists across server reboots, interface restarts, and key regeneration. Limits were checked against WireGuard's per-peer counter, which restarts at zero, so a reboot gave every client a fresh quota. Usage now only resets with `wg-forge enable`. `limits.conf` gains a sixth field for the last counter value seen; existing lines keep working. The `SESSION` column in `wg-forge list` is now `USED`, and `list`, `show`, and the dashboard all show the usage the limit is checked against.
+- Sizes and durations are parsed strictly. Sizes accept `B`, `K`/`KB`/`KiB`, `M`/`MB`/`MiB`, `G`/`GB`/`GiB`, and `T`/`TB`/`TiB`; durations accept `w`, `d`, `h`, `m`, and `s`. Anything else is now rejected with an error instead of being misread.
+- `wg-forge extend` on an unlimited client sets the limit to its current usage plus the amount, instead of to the amount alone.
+- Dashboard passwords are hashed with scrypt. Existing SHA-256 hashes are still accepted until setup is run again.
+- Failed dashboard logins are limited to five per address, after which that address is locked out for 15 minutes.
+- `wg-forge total` also shows the interface total recorded by `wg-forge-tracker`, which includes removed clients.
+
+### Fixed
+
+- A client added while `checklimits` was running could lose its `limits.conf` line, leaving its bandwidth limit and expiry unenforced. The `checklimits` lock was taken on a file that every write replaced, and CLI commands never took it. Every command that changes client data now holds a lock on `/etc/wg-forge/lock`.
+- Lifetime totals missed traffic after a counter reset, and `wg-forge remove` counted most of a client's session twice.
+- Client names were matched as patterns, so the `.` they may contain matched any character. Removing a name made of dots deleted every client of the same length from `clients.conf` and `limits.conf`.
+- Unknown units were treated as bytes or seconds: `add john 10G` set a 10 byte limit, `1TB` meant 1 byte, `30days` meant 30 seconds, and `1h30m` meant 1 second.
+- `wg-forge extend` re-enabled clients whose expiry had passed, only for the next check to disable them again.
+- `wg-forge update` overwrote the running script in place, so bash could run fragments of the new version, and it reported success even when downloads failed. Everything is now downloaded before anything changes, and files are moved into place.
+- With HTTPS, the dashboard still listened on every interface, so on a host without an active firewall it was reachable over plain HTTP on its own port. It now listens on `127.0.0.1` only.
+- The dashboard origin came from a second public IP lookup, falling back to `localhost`, so a failed lookup or a manually entered IP made every form post, including login, fail as cross-site. Setup now uses the confirmed server IP.
+- Re-running `wg-forge setup` did not restart WireGuard or the dashboard. The interface kept the old key while new client configs carried the new one, and the printed dashboard URL returned 404.
+- HTTPS setup only worked on Debian and Ubuntu. It now supports the `conf.d` layout used by Fedora, RHEL, and Arch, installs the right certbot plugin on Arch, handles SELinux, and stops with a retry command if certbot fails.
+- The secret dashboard URL averaged about 13 characters instead of the intended 22. It is now 32 hex characters.
+- Leading and trailing spaces were stripped from the dashboard password at setup, so logging in with the password as typed failed.
+- `wg-forge-tracker` dropped the traffic since an interface restart instead of counting it.
+- Opening the secret dashboard link from another site showed a 404 until the page was reloaded.
+- Failed dashboard actions showed a generic "Command failed" message instead of the CLI's error, and a failed key regeneration reloaded the old config as if it were new.
+- Bulk actions included clients hidden by the search filter and clients already removed.
+- `checklimits` failed every 30 seconds until `wg-forge setup` had run.
+- `wg-forge-web.service` waited for `wg-quick@wg0` even when the interface had another name.
+- Installing Node.js unpacked its README, LICENSE, and CHANGELOG into `/usr/local`.
+
+### Upgrading
+
+`wg-forge update` runs the version that is already installed, so the `web.conf` settings for HTTPS installs (`HOST="127.0.0.1"` and `ADDRESS_HEADER="X-Real-IP"`) are only added by the update after this one. To apply them now, add both lines to `/etc/wg-forge/web.conf` and run `systemctl restart wg-forge-web`, or run `wg-forge update` twice.
+
 ## [0.4.8] - 2026-08-09
 
 ### Fixed
