@@ -1240,6 +1240,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
         setup|update|version|--version|-v|help|--help|-h|"") ;;
         *)
             if [ ! -f "$CONFIG_FILE" ]; then
+                # The installer enables the checklimits timer before setup runs.
+                [ "$1" = "checklimits" ] && exit 0
                 echo "✗ Config not found. Run: wg-forge setup"
                 exit 1
             fi
