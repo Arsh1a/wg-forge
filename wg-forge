@@ -646,14 +646,9 @@ cmd_remove() {
     LINE=$(file_line "$CLIENTS_FILE" "$NAME")
     [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
 
-    local PUB INFO RX TX
+    local PUB
     PUB=$(echo "$LINE" | cut -d: -f2)
-    INFO=$(wg_peer_info "$PUB")
-    if [ -n "$INFO" ]; then
-        RX=$(echo "$INFO" | awk '{print $6}')
-        TX=$(echo "$INFO" | awk '{print $7}')
-        update_lifetime "$NAME" $((RX + TX))
-    fi
+    account_usage "$NAME" "$PUB"
 
     wg set "$WG_INTERFACE" peer "$PUB" remove 2>/dev/null
     file_drop "$CLIENTS_FILE" "$NAME"
