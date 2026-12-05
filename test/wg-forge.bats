@@ -410,3 +410,17 @@ EOF
   run client_config "CLIENTPRIV" "10.99.0.3"
   [[ "$output" == *"AllowedIPs = 10.0.0.0/8, 192.168.1.0/24"* ]]
 }
+
+# ── is_expired (date stubbed for determinism) ───────────────────
+
+@test "is_expired: unset or zero never expires" {
+  ! is_expired ""
+  ! is_expired 0
+}
+
+@test "is_expired: past and present timestamps are expired" {
+  date() { echo 1000000; }
+  is_expired 999999
+  is_expired 1000000
+  ! is_expired 1000001
+}

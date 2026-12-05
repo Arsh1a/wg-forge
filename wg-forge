@@ -230,6 +230,8 @@ duration_to_seconds() {
     esac
 }
 
+is_expired() { [ -n "$1" ] && [ "$1" != "0" ] && [ "$(date +%s)" -ge "$1" ]; }
+
 # Human-readable time left until an expiry epoch. 0 / empty means no expiry.
 expiry_remaining() {
     local EXP=$1
@@ -801,7 +803,7 @@ cmd_enable() {
     # re-disable it on its next run. setexpiry to push it out, or clear it.
     local EXPIRY
     EXPIRY=$(file_line "$LIMITS_FILE" "$NAME" | cut -d: -f5)
-    if [ -n "$EXPIRY" ] && [ "$EXPIRY" != "0" ] && [ "$(date +%s)" -ge "$EXPIRY" ]; then
+    if is_expired "$EXPIRY"; then
         echo "⚠ Expiry has already passed — will be re-disabled on the next limit check."
         echo "  Run 'wg-forge setexpiry $NAME <duration>' to extend, or 'setexpiry $NAME never' to clear."
     fi
@@ -811,30 +813,45 @@ cmd_extend() {
     local NAME=$1 EXTRA=$2
     [ -z "$NAME" ] || [ -z "$EXTRA" ] && \
         echo "Usage: wg-forge extend <n> <amount e.g. 10GB>" && exit 1
-    file_has "$CLIENTS_FILE" "$NAME" || { echo "✗ Client '$NAME' not found"; exit 1; }
 
-    local LIM_LINE OLD_LIMIT USED STATUS EXTRA_BYTES NEW_LIMIT
+    local LINE PUB IP
+    LINE=$(file_line "$CLIENTS_FILE" "$NAME")
+    [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
+    PUB=$(echo "$LINE" | cut -d: -f2)
+    IP=$(echo "$LINE"  | cut -d: -f3)
+    account_usage "$NAME" "$PUB"
+
+    local LIM_LINE OLD_LIMIT USED STATUS EXPIRY EXTRA_BYTES NEW_LIMIT
     LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
     OLD_LIMIT=$(echo "$LIM_LINE" | cut -d: -f2)
     USED=$(echo "$LIM_LINE"      | cut -d: -f3)
     STATUS=$(echo "$LIM_LINE"    | cut -d: -f4)
+    EXPIRY=$(echo "$LIM_LINE"    | cut -d: -f5)
     EXTRA_BYTES=$(human_to_bytes "$EXTRA")
-    NEW_LIMIT=$((OLD_LIMIT + EXTRA_BYTES))
 
+    # An unlimited client gets the extra on top of what it has already used.
+    if [ "${OLD_LIMIT:-0}" -gt 0 ]; then
+        NEW_LIMIT=$((OLD_LIMIT + EXTRA_BYTES))
+    else
+        NEW_LIMIT=$((${USED:-0} + EXTRA_BYTES))
+    fi
     lim_set_field "$NAME" 2 "$NEW_LIMIT"
 
-    if [ "$STATUS" = "disabled" ]; then
-        local LINE PUB IP
-        LINE=$(file_line "$CLIENTS_FILE" "$NAME")
-        PUB=$(echo "$LINE" | cut -d: -f2)
-        IP=$(echo "$LINE"  | cut -d: -f3)
+    if [ "$STATUS" != "disabled" ]; then
+        echo "✓ Client '$NAME' extended by $EXTRA"
+    elif is_expired "$EXPIRY"; then
+        echo "✓ Client '$NAME' extended by $EXTRA"
+        echo "⚠ Not re-enabled: its expiry has passed."
+        echo "  Run 'wg-forge setexpiry $NAME <duration>' and then 'wg-forge enable $NAME'."
+    elif [ "${USED:-0}" -ge "$NEW_LIMIT" ]; then
+        echo "✓ Client '$NAME' extended by $EXTRA"
+        echo "⚠ Not re-enabled: usage is still over the new limit."
+    else
         wg set "$WG_INTERFACE" peer "$PUB" allowed-ips "${IP%/32}/32"
         lim_set_field "$NAME" 4 "active"
         lim_set_field "$NAME" 6 0
         peer_conf_write "$NAME" "$PUB" "$IP"
         echo "✓ Client '$NAME' extended by $EXTRA and re-enabled"
-    else
-        echo "✓ Client '$NAME' extended by $EXTRA"
     fi
 
     printf "  Used:      %s\n" "$(bytes_to_human "${USED:-0}")"
@@ -947,7 +964,7 @@ cmd_checklimits() {
         EXPIRY=$(echo "$LIM_LINE" | cut -d: -f5)
         [ "$STATUS" = "active" ] || continue
 
-        if [ -n "$EXPIRY" ] && [ "$EXPIRY" != "0" ] && [ "$(date +%s)" -ge "$EXPIRY" ]; then
+        if is_expired "$EXPIRY"; then
             disable_client "$NAME" "$PUB" "$IP"
             echo "$(date '+%Y-%m-%d %H:%M:%S') | $NAME disabled - expired" \
                 >> /var/log/wg-forge.log
