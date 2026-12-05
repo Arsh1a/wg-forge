@@ -455,10 +455,12 @@ cmd_setup_web() {
     WEB_SALT=$(openssl rand -hex 16)
     WEB_HASH=$(echo -n "${WEB_SALT}${WEB_PASS}" | sha256sum | awk '{print $1}')
 
-    # Determine origin for CSRF
-    local ORIGIN
+    # Determine origin for CSRF. Behind nginx the dashboard only listens on
+    # loopback, so its port is never reachable directly.
+    local ORIGIN LISTEN_HOST="0.0.0.0"
     if [[ "$WANT_HTTPS" =~ ^[Yy]$ ]]; then
         ORIGIN="https://$WEB_DOMAIN"
+        LISTEN_HOST="127.0.0.1"
     else
         local PUBLIC_IP
         PUBLIC_IP=$(curl -fsSL --max-time 5 https://api.ipify.org 2>/dev/null || echo "localhost")
@@ -471,6 +473,7 @@ WEB_USER="$WEB_USER"
 WEB_PASS_HASH="${WEB_SALT}:${WEB_HASH}"
 WEB_DOMAIN="$WEB_DOMAIN"
 PORT="$WEB_PORT"
+HOST="$LISTEN_HOST"
 ORIGIN="$ORIGIN"
 SECRET_PATH="$SECRET_SLUG"
 EOF
@@ -1086,6 +1089,10 @@ cmd_update() {
     if [ -n "$WEB_SRC" ]; then
         echo ""
         echo "Updating web dashboard..."
+        if grep -q '^WEB_DOMAIN="[^"]' /etc/wg-forge/web.conf && ! grep -q '^HOST=' /etc/wg-forge/web.conf; then
+            echo 'HOST="127.0.0.1"' >> /etc/wg-forge/web.conf
+            echo "✓ Dashboard now listens on 127.0.0.1 only (served through nginx)"
+        fi
         cd / || exit 1
         rm -rf /opt/wg-forge-web
         mv "$WEB_SRC" /opt/wg-forge-web || { echo "✗ Failed to install the web source"; exit 1; }
