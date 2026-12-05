@@ -14,7 +14,14 @@ vi.mock('child_process', () => ({
   execFileSync: (...args: unknown[]) => execFileSync(...args)
 }));
 
-import { getConfig, getClients, buildClientConfig, SIZE_RE, DURATION_RE } from './wgforge';
+import {
+  getConfig,
+  getClients,
+  buildClientConfig,
+  forgeError,
+  SIZE_RE,
+  DURATION_RE
+} from './wgforge';
 
 const FORGE_CONF = '/etc/wg-forge/config.conf';
 const CLIENTS_FILE = '/etc/wireguard/clients.conf';
@@ -337,5 +344,21 @@ describe('DURATION_RE', () => {
     for (const v of ['30days', '1h30m', '10GB', '', 'never']) {
       expect(DURATION_RE.test(v), v).toBe(false);
     }
+  });
+});
+
+describe('forgeError', () => {
+  it('returns the CLI error line from stdout', () => {
+    const e = Object.assign(new Error('Command failed: wg-forge remove bob'), {
+      stdout: "✗ Client 'bob' not found\n",
+      stderr: ''
+    });
+    expect(forgeError(e)).toBe("Client 'bob' not found");
+  });
+
+  it('falls back to stderr, then the error message', () => {
+    expect(forgeError({ stdout: '', stderr: 'wg: not found\n' })).toBe('wg: not found');
+    expect(forgeError(new Error('spawn wg-forge ENOENT'))).toBe('spawn wg-forge ENOENT');
+    expect(forgeError(undefined)).toBe('Command failed');
   });
 });

@@ -192,6 +192,21 @@ export function runForge(args: string[]): string {
   return execFileSync('wg-forge', args, { encoding: 'utf8' });
 }
 
+// The CLI prints its errors to stdout as lines starting with "✗", so look for
+// one in either stream of a failed run before falling back to the raw message.
+export function forgeError(e: unknown): string {
+  const err = (e ?? {}) as { stdout?: unknown; stderr?: unknown; message?: unknown };
+  const output = `${err.stderr ?? ''}\n${err.stdout ?? ''}`;
+  const line = output
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l.startsWith('✗'));
+  if (line) return line.replace(/^✗\s*/, '');
+  const stderr = String(err.stderr ?? '').trim();
+  if (stderr) return stderr;
+  return typeof err.message === 'string' && err.message ? err.message : 'Command failed';
+}
+
 export const CLIENT_NAME_RE = /^[a-zA-Z0-9._-]+$/;
 // Must accept exactly what the CLI's human_to_bytes and duration_to_seconds do.
 export const SIZE_RE = /^[0-9]+(\.[0-9]+)?\s*(([kmgt])(i?b)?|b)?$/i;

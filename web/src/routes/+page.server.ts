@@ -3,6 +3,7 @@ import {
   getClients,
   getConfig,
   runForge,
+  forgeError,
   CLIENT_NAME_RE,
   SIZE_RE,
   DURATION_RE
@@ -45,7 +46,7 @@ export const actions: Actions = {
     try {
       runForge(args);
     } catch (e) {
-      return fail(500, { error: (e as Error).message });
+      return fail(500, { error: forgeError(e) });
     }
     throw redirect(303, '/');
   },
@@ -73,7 +74,7 @@ export const actions: Actions = {
     try {
       runForge(needsAmount ? [act, name, amount] : [act, name]);
     } catch (e) {
-      return fail(500, { error: (e as Error).message });
+      return fail(500, { error: forgeError(e) });
     }
     throw redirect(303, '/');
   },
@@ -92,7 +93,7 @@ export const actions: Actions = {
     try {
       for (const name of names) runForge([act, name]);
     } catch (e) {
-      return fail(500, { error: (e as Error).message });
+      return fail(500, { error: forgeError(e) });
     }
     throw redirect(303, '/');
   }
