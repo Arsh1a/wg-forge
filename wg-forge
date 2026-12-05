@@ -498,8 +498,10 @@ EOF
 
         echo "Installing Node.js..."
         NODE_VERSION="20.14.0"
-        curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" \
-            | tar -xz -C /usr/local --strip-components=1 || {
+        local NODE_DIR="node-v${NODE_VERSION}-linux-${NODE_ARCH}"
+        curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_DIR}.tar.gz" \
+            | tar -xz -C /usr/local --strip-components=1 \
+                "$NODE_DIR/bin" "$NODE_DIR/include" "$NODE_DIR/lib" "$NODE_DIR/share" || {
                 echo "✗ Failed to install Node.js"
                 exit 1
             }
