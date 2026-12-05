@@ -151,6 +151,52 @@ EOF
   [ "$status" -ne 0 ]
 }
 
+# ── file_line / file_has / file_drop ────────────────────────────
+
+seed_clients() {
+  CLIENTS_FILE="$BATS_TEST_TMPDIR/clients.conf"
+  cat > "$CLIENTS_FILE" <<'EOF'
+# wg-forge data
+a.b-12345:PUBA:10.99.0.3/32
+axb-12345:PUBB:10.99.0.4/32
+EOF
+}
+
+@test "file_line: a dot in the name matches only itself" {
+  seed_clients
+  [ "$(file_line "$CLIENTS_FILE" "a.b-12345")" = "a.b-12345:PUBA:10.99.0.3/32" ]
+  [ -z "$(file_line "$CLIENTS_FILE" ".....-12345")" ]
+}
+
+@test "file_has: exact match only" {
+  seed_clients
+  file_has "$CLIENTS_FILE" "axb-12345"
+  ! file_has "$CLIENTS_FILE" "a.b"
+  ! file_has "$CLIENTS_FILE" "..b-12345"
+}
+
+@test "file_drop: removes only the named client" {
+  seed_clients
+  file_drop "$CLIENTS_FILE" "a.b-12345"
+  ! grep -q 'PUBA' "$CLIENTS_FILE"
+  grep -q 'PUBB' "$CLIENTS_FILE"
+  grep -q '^# wg-forge data$' "$CLIENTS_FILE"
+}
+
+@test "file_set_field: rewrites a key that contains slashes" {
+  seed_clients
+  file_set_field "$CLIENTS_FILE" "axb-12345" 2 "NEW/k+y="
+  grep -q '^axb-12345:NEW/k+y=:10.99.0.4/32$' "$CLIENTS_FILE"
+  grep -q '^a.b-12345:PUBA:' "$CLIENTS_FILE"
+}
+
+@test "valid_name: allows letters, digits, dot, dash, underscore" {
+  valid_name "john.doe_1-x"
+  ! valid_name "a/b"
+  ! valid_name "a b"
+  ! valid_name ""
+}
+
 # ── peer_conf_write / peer_conf_remove ──────────────────────────
 
 # Writes a two-peer wg0.conf into WG_CONF for the tests below.

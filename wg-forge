@@ -61,23 +61,31 @@ atomic_write() {
     fi
 }
 
-update_lifetime() {
-    local NAME=$1 DELTA=${2:-0}
-    grep -q "^$NAME:" "$TOTAL_FILE" || echo "$NAME:0" >> "$TOTAL_FILE"
-    [ "$DELTA" -le 0 ] && return
-    local OLD NEW
-    OLD=$(grep "^$NAME:" "$TOTAL_FILE" | cut -d: -f2)
-    NEW=$((OLD + DELTA))
-    awk -F: -v n="$NAME" -v v="$NEW" \
-        'BEGIN{OFS=":"} $1==n{$2=v} {print}' \
-        "$TOTAL_FILE" | atomic_write "$TOTAL_FILE"
+valid_name() { [[ "$1" =~ ^[a-zA-Z0-9._-]+$ ]]; }
+
+# Client data files hold one "name:field:..." line per client. Names are
+# matched exactly, never as a pattern.
+file_line() { awk -F: -v n="$2" '$1==n' "$1"; }
+file_has()  { awk -F: -v n="$2" '$1==n{f=1} END{exit !f}' "$1"; }
+file_drop() { awk -F: -v n="$2" '$1!=n' "$1" | atomic_write "$1"; }
+
+file_set_field() {
+    awk -F: -v n="$2" -v f="$3" -v v="$4" \
+        'BEGIN{OFS=":"} $1==n{$f=v} {print}' \
+        "$1" | atomic_write "$1"
 }
 
-lim_set_field() {
-    awk -F: -v n="$1" -v f="$2" -v v="$3" \
-        'BEGIN{OFS=":"} $1==n{$f=v} {print}' \
-        "$LIMITS_FILE" | atomic_write "$LIMITS_FILE"
+update_lifetime() {
+    local NAME=$1 DELTA=${2:-0}
+    file_has "$TOTAL_FILE" "$NAME" || echo "$NAME:0" >> "$TOTAL_FILE"
+    [ "$DELTA" -le 0 ] && return
+    local OLD NEW
+    OLD=$(file_line "$TOTAL_FILE" "$NAME" | cut -d: -f2)
+    NEW=$((OLD + DELTA))
+    file_set_field "$TOTAL_FILE" "$NAME" 2 "$NEW"
 }
+
+lim_set_field() { file_set_field "$LIMITS_FILE" "$1" "$2" "$3"; }
 
 # Matches a client's [Peer] block in wg0.conf in every form it can take: active,
 # commented out by disable, or the legacy "# DISABLED" form written before the
@@ -509,7 +517,7 @@ cmd_add() {
     local NAME=$1 LIMIT=$2 EXPIRY=$3
     [ -z "$NAME" ] && echo "Usage: wg-forge add <n> [limit e.g. 10GB] [expiry e.g. 30d]" && exit 1
 
-    if ! echo "$NAME" | grep -qE '^[a-zA-Z0-9._-]+$'; then
+    if ! valid_name "$NAME"; then
         echo "✗ Invalid name '$NAME' - only letters, digits, '.', '-', '_' allowed"
         exit 1
     fi
@@ -518,7 +526,7 @@ cmd_add() {
     SUFFIX=$(tr -dc 'a-z0-9' < /dev/urandom | head -c 5)
     FULLNAME="${NAME}-${SUFFIX}"
 
-    grep -q "^$FULLNAME:" "$CLIENTS_FILE" && echo "✗ Name collision - try again" && exit 1
+    file_has "$CLIENTS_FILE" "$FULLNAME" && echo "✗ Name collision - try again" && exit 1
 
     local PRIV PUB IP
     PRIV=$(wg genkey)
@@ -547,7 +555,7 @@ cmd_add() {
     fi
 
     echo "$FULLNAME:$LIMIT_BYTES:0:active:$EXPIRY_EPOCH" >> "$LIMITS_FILE"
-    grep -q "^$FULLNAME:" "$TOTAL_FILE" || echo "$FULLNAME:0" >> "$TOTAL_FILE"
+    file_has "$TOTAL_FILE" "$FULLNAME" || echo "$FULLNAME:0" >> "$TOTAL_FILE"
 
     local NOTE
     [ "$LIMIT_BYTES" -gt 0 ] && NOTE="limit: $LIMIT" || NOTE="no limit"
@@ -568,7 +576,7 @@ cmd_remove() {
     [ -z "$NAME" ] && echo "Usage: wg-forge remove <n>" && exit 1
 
     local LINE
-    LINE=$(grep "^$NAME:" "$CLIENTS_FILE")
+    LINE=$(file_line "$CLIENTS_FILE" "$NAME")
     [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
 
     local PUB INFO RX TX
@@ -581,8 +589,8 @@ cmd_remove() {
     fi
 
     wg set "$WG_INTERFACE" peer "$PUB" remove 2>/dev/null
-    sed -i "/^$NAME:/d" "$CLIENTS_FILE"
-    sed -i "/^$NAME:/d" "$LIMITS_FILE"
+    file_drop "$CLIENTS_FILE" "$NAME"
+    file_drop "$LIMITS_FILE" "$NAME"
 
     peer_conf_remove "$NAME"
 
@@ -595,17 +603,17 @@ cmd_show() {
     [ -z "$NAME" ] && echo "Usage: wg-forge show <n>" && exit 1
 
     local LINE
-    LINE=$(grep "^$NAME:" "$CLIENTS_FILE")
+    LINE=$(file_line "$CLIENTS_FILE" "$NAME")
     [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
 
     local PUB IP LIM_LINE LIMIT_BYTES STATUS EXPIRY LIFETIME
     PUB=$(echo "$LINE"             | cut -d: -f2)
     IP=$(echo "$LINE"              | cut -d: -f3)
-    LIM_LINE=$(grep "^$NAME:" "$LIMITS_FILE")
+    LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
     LIMIT_BYTES=$(echo "$LIM_LINE" | cut -d: -f2)
     STATUS=$(echo "$LIM_LINE"      | cut -d: -f4)
     EXPIRY=$(echo "$LIM_LINE"      | cut -d: -f5)
-    LIFETIME=$(grep "^$NAME:" "$TOTAL_FILE" | cut -d: -f2)
+    LIFETIME=$(file_line "$TOTAL_FILE" "$NAME" | cut -d: -f2)
 
     echo "╔══════════════════════════════════════╗"
     printf  "║  Client: %-28s║\n" "$NAME"
@@ -667,11 +675,11 @@ cmd_list() {
 
     grep -v "^#" "$CLIENTS_FILE" | while IFS=: read -r NAME PUB IP; do
         local LIM_LINE LIMIT_BYTES STATUS EXPIRY LIFETIME INFO TOTAL_H HS
-        LIM_LINE=$(grep "^$NAME:" "$LIMITS_FILE")
+        LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
         LIMIT_BYTES=$(echo "$LIM_LINE" | cut -d: -f2)
         STATUS=$(echo "$LIM_LINE"      | cut -d: -f4)
         EXPIRY=$(echo "$LIM_LINE"      | cut -d: -f5)
-        LIFETIME=$(grep "^$NAME:" "$TOTAL_FILE" | cut -d: -f2)
+        LIFETIME=$(file_line "$TOTAL_FILE" "$NAME" | cut -d: -f2)
         INFO=$(wg_peer_info "$PUB")
 
         if [ -n "$INFO" ]; then
@@ -701,7 +709,7 @@ cmd_disable() {
     local NAME=$1
     [ -z "$NAME" ] && echo "Usage: wg-forge disable <n>" && exit 1
     local LINE PUB IP
-    LINE=$(grep "^$NAME:" "$CLIENTS_FILE")
+    LINE=$(file_line "$CLIENTS_FILE" "$NAME")
     [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
     PUB=$(echo "$LINE" | cut -d: -f2)
     IP=$(echo "$LINE"  | cut -d: -f3)
@@ -715,7 +723,7 @@ cmd_enable() {
     local NAME=$1
     [ -z "$NAME" ] && echo "Usage: wg-forge enable <n>" && exit 1
     local LINE PUB IP
-    LINE=$(grep "^$NAME:" "$CLIENTS_FILE")
+    LINE=$(file_line "$CLIENTS_FILE" "$NAME")
     [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
     PUB=$(echo "$LINE" | cut -d: -f2)
     IP=$(echo "$LINE"  | cut -d: -f3)
@@ -729,7 +737,7 @@ cmd_enable() {
     # Warn if the (preserved) expiry is already in the past — checklimits will
     # re-disable it on its next run. setexpiry to push it out, or clear it.
     local EXPIRY
-    EXPIRY=$(grep "^$NAME:" "$LIMITS_FILE" | cut -d: -f5)
+    EXPIRY=$(file_line "$LIMITS_FILE" "$NAME" | cut -d: -f5)
     if [ -n "$EXPIRY" ] && [ "$EXPIRY" != "0" ] && [ "$(date +%s)" -ge "$EXPIRY" ]; then
         echo "⚠ Expiry has already passed — will be re-disabled on the next limit check."
         echo "  Run 'wg-forge setexpiry $NAME <duration>' to extend, or 'setexpiry $NAME never' to clear."
@@ -740,10 +748,10 @@ cmd_extend() {
     local NAME=$1 EXTRA=$2
     [ -z "$NAME" ] || [ -z "$EXTRA" ] && \
         echo "Usage: wg-forge extend <n> <amount e.g. 10GB>" && exit 1
-    grep -q "^$NAME:" "$CLIENTS_FILE" || { echo "✗ Client '$NAME' not found"; exit 1; }
+    file_has "$CLIENTS_FILE" "$NAME" || { echo "✗ Client '$NAME' not found"; exit 1; }
 
     local LIM_LINE OLD_LIMIT USED STATUS EXTRA_BYTES NEW_LIMIT
-    LIM_LINE=$(grep "^$NAME:" "$LIMITS_FILE")
+    LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
     OLD_LIMIT=$(echo "$LIM_LINE" | cut -d: -f2)
     USED=$(echo "$LIM_LINE"      | cut -d: -f3)
     STATUS=$(echo "$LIM_LINE"    | cut -d: -f4)
@@ -754,7 +762,7 @@ cmd_extend() {
 
     if [ "$STATUS" = "disabled" ]; then
         local LINE PUB IP
-        LINE=$(grep "^$NAME:" "$CLIENTS_FILE")
+        LINE=$(file_line "$CLIENTS_FILE" "$NAME")
         PUB=$(echo "$LINE" | cut -d: -f2)
         IP=$(echo "$LINE"  | cut -d: -f3)
         wg set "$WG_INTERFACE" peer "$PUB" allowed-ips "${IP%/32}/32"
@@ -773,7 +781,7 @@ cmd_setlimit() {
     local NAME=$1 LIMIT=$2
     [ -z "$NAME" ] || [ -z "$LIMIT" ] && \
         echo "Usage: wg-forge setlimit <n> <limit e.g. 10GB>" && exit 1
-    grep -q "^$NAME:" "$CLIENTS_FILE" || { echo "✗ Client '$NAME' not found"; exit 1; }
+    file_has "$CLIENTS_FILE" "$NAME" || { echo "✗ Client '$NAME' not found"; exit 1; }
     lim_set_field "$NAME" 2 "$(human_to_bytes "$LIMIT")"
     echo "✓ Limit for '$NAME' set to $LIMIT"
 }
@@ -784,7 +792,7 @@ cmd_setexpiry() {
     local NAME=$1 WHEN=$2
     [ -z "$NAME" ] || [ -z "$WHEN" ] && \
         echo "Usage: wg-forge setexpiry <n> <duration e.g. 30d, or 'never'>" && exit 1
-    grep -q "^$NAME:" "$CLIENTS_FILE" || { echo "✗ Client '$NAME' not found"; exit 1; }
+    file_has "$CLIENTS_FILE" "$NAME" || { echo "✗ Client '$NAME' not found"; exit 1; }
 
     if [ "$WHEN" = "never" ] || [ "$WHEN" = "0" ]; then
         lim_set_field "$NAME" 5 "0"
@@ -833,13 +841,13 @@ cmd_regenerate() {
     local NAME=$1
     [ -z "$NAME" ] && echo "Usage: wg-forge regenerate <n>" && exit 1
     local LINE
-    LINE=$(grep "^$NAME:" "$CLIENTS_FILE")
+    LINE=$(file_line "$CLIENTS_FILE" "$NAME")
     [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
 
     local OLD_PUB IP PRIV PUB STATUS
     OLD_PUB=$(echo "$LINE" | cut -d: -f2)
     IP=$(echo "$LINE"      | cut -d: -f3)
-    STATUS=$(grep "^$NAME:" "$LIMITS_FILE" | cut -d: -f4)
+    STATUS=$(file_line "$LIMITS_FILE" "$NAME" | cut -d: -f4)
     PRIV=$(wg genkey)
     PUB=$(echo "$PRIV" | wg pubkey)
 
@@ -847,9 +855,7 @@ cmd_regenerate() {
     chmod 600 "/etc/wireguard/keys/${NAME}.key"
 
     wg set "$WG_INTERFACE" peer "$OLD_PUB" remove 2>/dev/null
-    # Keys are base64 and can contain "/", so sed needs a delimiter that cannot
-    # appear in one.
-    sed -i "s|^$NAME:$OLD_PUB:|$NAME:$PUB:|" "$CLIENTS_FILE"
+    file_set_field "$CLIENTS_FILE" "$NAME" 2 "$PUB"
 
     # A disabled client stays disabled across a key rotation.
     if [ "$STATUS" = "disabled" ]; then
@@ -879,7 +885,7 @@ cmd_checklimits() {
 
     grep -v "^#" "$CLIENTS_FILE" | while IFS=: read -r NAME PUB IP; do
         local INFO RX TX TOTAL LIM_LINE LIMIT_BYTES LAST STATUS EXPIRY
-        LIM_LINE=$(grep "^$NAME:" "$LIMITS_FILE")
+        LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
         [ -z "$LIM_LINE" ] && continue
         LIMIT_BYTES=$(echo "$LIM_LINE" | cut -d: -f2)
         LAST=$(echo "$LIM_LINE"        | cut -d: -f3)
@@ -910,11 +916,11 @@ cmd_checklimits() {
         lim_set_field "$NAME" 3 "$TOTAL"
 
         # Update lifetime
-        grep -q "^$NAME:" "$TOTAL_FILE" || echo "$NAME:0" >> "$TOTAL_FILE"
+        file_has "$TOTAL_FILE" "$NAME" || echo "$NAME:0" >> "$TOTAL_FILE"
         if [ "$TOTAL" -gt "${LAST:-0}" ]; then
             local DIFF OLD_L
             DIFF=$((TOTAL - ${LAST:-0}))
-            OLD_L=$(grep "^$NAME:" "$TOTAL_FILE" | cut -d: -f2)
+            OLD_L=$(file_line "$TOTAL_FILE" "$NAME" | cut -d: -f2)
             awk -F: -v n="$NAME" -v v="$((OLD_L + DIFF))" \
                 'BEGIN{OFS=":"} $1==n{$2=v} {print}' \
                 "$TOTAL_FILE" | atomic_write "$TOTAL_FILE"
@@ -1098,6 +1104,15 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
                 exit 1
             fi
             source "$CONFIG_FILE"
+            ;;
+    esac
+
+    case "$1" in
+        remove|show|disable|enable|extend|setlimit|setexpiry|regenerate)
+            if [ -n "$2" ] && ! valid_name "$2"; then
+                echo "✗ Invalid name '$2'"
+                exit 1
+            fi
             ;;
     esac
 
