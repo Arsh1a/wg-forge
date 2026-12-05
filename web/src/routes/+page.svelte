@@ -41,7 +41,9 @@
 
   const allNames    = $derived(filtered.map((c: Client) => c.name));
   const allSelected = $derived(allNames.length > 0 && allNames.every((n: string) => selected.has(n)));
-  const anySelected = $derived(selected.size > 0);
+  // Bulk actions only apply to selected clients that are visible and still exist.
+  const selectedNames = $derived(allNames.filter((n: string) => selected.has(n)));
+  const anySelected   = $derived(selectedNames.length > 0);
 
   function humanBytes(b: number): string {
     if (b >= 1099511627776) return (b / 1099511627776).toFixed(2) + ' TB';
@@ -397,8 +399,8 @@
       use:enhance={() => ({ update }) => update().then(() => { selected = new Set(); })}
       class="flex items-center gap-3 rounded-xl border border-border bg-elevated/95 px-3 py-2.5 shadow-2xl backdrop-blur-md"
     >
-      <span class="pl-1 text-sm font-medium text-dim">{selected.size} selected</span>
-      {#each [...selected] as name}
+      <span class="pl-1 text-sm font-medium text-dim">{selectedNames.length} selected</span>
+      {#each selectedNames as name}
         <input type="hidden" name="name" value={name} />
       {/each}
       <div class="h-5 w-px bg-border"></div>
@@ -406,7 +408,7 @@
       <Button name="action" value="disable" variant="danger"  type="submit">Disable</Button>
       <Button
         name="action" value="remove" variant="danger" type="submit"
-        onclick={(e) => { if (!confirm(`Remove ${selected.size} clients?`)) e.preventDefault(); }}
+        onclick={(e) => { if (!confirm(`Remove ${selectedNames.length} clients?`)) e.preventDefault(); }}
       >Remove</Button>
       <button
         type="button"
