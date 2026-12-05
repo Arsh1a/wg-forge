@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createHash } from 'crypto';
+import { createHash, scryptSync } from 'crypto';
 
 // sessions.ts reads /etc/wg-forge/web.conf via fs.readFileSync. We mock the
 // module so tests can drive the conf contents without touching the filesystem.
@@ -17,11 +17,20 @@ import {
   deleteSession
 } from './sessions';
 
-// Build a valid salt:hash pair the way cmd_setup_web does (sha256(salt+pass)).
+// Build a hash the way older setups did: <salt>:<sha256(salt + password)>.
 function hashFor(salt: string, password: string): string {
   const hash = createHash('sha256').update(salt + password).digest('hex');
   return `${salt}:${hash}`;
 }
+
+// Build a hash the way current setups do: scrypt:<salt>:<key>.
+function scryptFor(salt: string, password: string): string {
+  return `scrypt:${salt}:${scryptSync(password, salt, 64).toString('hex')}`;
+}
+
+// Produced by the node snippet in cmd_setup_web for the password ' p@ss "x" '.
+const SETUP_HASH =
+  'scrypt:993623da02f45a3acbc7200e8a4167cc:9f91f1689cf3f17b7bbb0d16519bc5371322f58e3b1b8301d42b2deef69df8c706f86c927a12bc70529c1d8d78661c5aab2d3cc02c1fb6f02c29add1153ca361';
 
 function setConf(conf: Record<string, string>): void {
   const text = Object.entries(conf)
@@ -56,6 +65,22 @@ describe('verifyPassword', () => {
     setConf({ WEB_USER: 'admin' });
     expect(verifyPassword('admin', '')).toBe(false);
     expect(verifyPassword('admin', 'anything')).toBe(false);
+  });
+
+  it('accepts an scrypt hash', () => {
+    setConf({ WEB_USER: 'admin', WEB_PASS_HASH: scryptFor('a1b2c3', ' s3cret pass ') });
+    expect(verifyPassword('admin', ' s3cret pass ')).toBe(true);
+    expect(verifyPassword('admin', 's3cret pass')).toBe(false);
+  });
+
+  it('accepts a hash produced by the setup script', () => {
+    setConf({ WEB_USER: 'admin', WEB_PASS_HASH: SETUP_HASH });
+    expect(verifyPassword('admin', ' p@ss "x" ')).toBe(true);
+  });
+
+  it('rejects a malformed scrypt hash', () => {
+    setConf({ WEB_USER: 'admin', WEB_PASS_HASH: 'scrypt:a1b2c3:abc' });
+    expect(verifyPassword('admin', 'abc')).toBe(false);
   });
 
   it('parses conf values whether or not they are quoted', () => {

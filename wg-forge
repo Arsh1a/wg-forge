@@ -427,8 +427,8 @@ cmd_setup_web() {
     echo ""
     echo "── Web Dashboard Setup ─────────────────"
 
-    # The secret URL slug and the password salt both come from openssl; without
-    # it they would silently end up empty.
+    # The secret URL slug comes from openssl; without it the slug would
+    # silently end up empty.
     if ! command -v openssl >/dev/null 2>&1; then
         echo "✗ openssl is required for the web dashboard — install it and re-run 'wg-forge setup'"
         exit 1
@@ -451,33 +451,6 @@ cmd_setup_web() {
     # Secret path slug: 32 hex characters (128 random bits)
     local SECRET_SLUG
     SECRET_SLUG=$(openssl rand -hex 16)
-
-    # Hash password: salt:sha256(salt+pass)
-    local WEB_SALT WEB_HASH
-    WEB_SALT=$(openssl rand -hex 16)
-    WEB_HASH=$(echo -n "${WEB_SALT}${WEB_PASS}" | sha256sum | awk '{print $1}')
-
-    # Determine origin for CSRF. Behind nginx the dashboard only listens on
-    # loopback, so its port is never reachable directly.
-    local ORIGIN LISTEN_HOST="0.0.0.0"
-    if [[ "$WANT_HTTPS" =~ ^[Yy]$ ]]; then
-        ORIGIN="https://$WEB_DOMAIN"
-        LISTEN_HOST="127.0.0.1"
-    else
-        ORIGIN="http://${SERVER_IP}:${WEB_PORT}"
-    fi
-
-    cat > /etc/wg-forge/web.conf <<EOF
-WEB_PORT="$WEB_PORT"
-WEB_USER="$WEB_USER"
-WEB_PASS_HASH="${WEB_SALT}:${WEB_HASH}"
-WEB_DOMAIN="$WEB_DOMAIN"
-PORT="$WEB_PORT"
-HOST="$LISTEN_HOST"
-ORIGIN="$ORIGIN"
-SECRET_PATH="$SECRET_SLUG"
-EOF
-    chmod 600 /etc/wg-forge/web.conf
 
     # Install Node.js when it is missing, too old for the build, or present
     # without npm. A distro node from apt is often several majors behind and
@@ -508,6 +481,40 @@ EOF
         hash -r
         echo "✓ Node.js $(node -v) installed"
     fi
+
+    # Hash the password with scrypt as scrypt:<salt>:<key>. It is passed on
+    # stdin so it never appears in the process list.
+    local WEB_PASS_HASH
+    WEB_PASS_HASH=$(printf '%s' "$WEB_PASS" | node -e '
+        const { randomBytes, scryptSync } = require("crypto");
+        const chunks = [];
+        process.stdin.on("data", (c) => chunks.push(c)).on("end", () => {
+            const salt = randomBytes(16).toString("hex");
+            const key = scryptSync(Buffer.concat(chunks).toString("utf8"), salt, 64).toString("hex");
+            process.stdout.write("scrypt:" + salt + ":" + key);
+        });') || { echo "✗ Failed to hash the password"; exit 1; }
+
+    # Determine origin for CSRF. Behind nginx the dashboard only listens on
+    # loopback, so its port is never reachable directly.
+    local ORIGIN LISTEN_HOST="0.0.0.0"
+    if [[ "$WANT_HTTPS" =~ ^[Yy]$ ]]; then
+        ORIGIN="https://$WEB_DOMAIN"
+        LISTEN_HOST="127.0.0.1"
+    else
+        ORIGIN="http://${SERVER_IP}:${WEB_PORT}"
+    fi
+
+    cat > /etc/wg-forge/web.conf <<EOF
+WEB_PORT="$WEB_PORT"
+WEB_USER="$WEB_USER"
+WEB_PASS_HASH="$WEB_PASS_HASH"
+WEB_DOMAIN="$WEB_DOMAIN"
+PORT="$WEB_PORT"
+HOST="$LISTEN_HOST"
+ORIGIN="$ORIGIN"
+SECRET_PATH="$SECRET_SLUG"
+EOF
+    chmod 600 /etc/wg-forge/web.conf
 
     # Build web app from source downloaded by installer
     if [ ! -d /opt/wg-forge-web ]; then

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
 
 const WEB_CONF = '/etc/wg-forge/web.conf';
@@ -22,13 +22,25 @@ function constantTimeEqual(a: string, b: string): boolean {
   return timingSafeEqual(ab, bb);
 }
 
+// Setup stores "scrypt:<salt>:<key>". Older setups stored
+// "<salt>:<sha256(salt + password)>", which is still accepted.
+function checkPasswordHash(stored: string, password: string): boolean {
+  const parts = stored.split(':');
+  if (parts.length === 3 && parts[0] === 'scrypt') {
+    const [, salt, key] = parts;
+    if (!salt || !/^[0-9a-f]{128}$/.test(key)) return false;
+    return constantTimeEqual(scryptSync(password, salt, 64).toString('hex'), key);
+  }
+  if (parts.length !== 2) return false;
+  const [salt, hash] = parts;
+  if (!salt || !hash) return false;
+  return constantTimeEqual(createHash('sha256').update(salt + password).digest('hex'), hash);
+}
+
 export function verifyPassword(username: string, password: string): boolean {
   const conf = getWebConf();
-  const [salt, hash] = (conf['WEB_PASS_HASH'] ?? '').split(':');
-  if (!salt || !hash) return false;
-  const check = createHash('sha256').update(salt + password).digest('hex');
+  const passOk = checkPasswordHash(conf['WEB_PASS_HASH'] ?? '', password ?? '');
   const userOk = constantTimeEqual(username ?? '', conf['WEB_USER'] ?? '');
-  const passOk = constantTimeEqual(check, hash);
   return userOk && passOk;
 }
 
