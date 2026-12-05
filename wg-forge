@@ -562,10 +562,27 @@ cmd_setup_nginx() {
     fi
     if ! command -v certbot >/dev/null 2>&1; then
         echo "Installing certbot..."
-        install_pkgs certbot python3-certbot-nginx
+        if command -v pacman >/dev/null 2>&1; then
+            install_pkgs certbot certbot-nginx
+        else
+            install_pkgs certbot python3-certbot-nginx
+        fi
     fi
 
-    cat > "/etc/nginx/sites-available/wg-forge" <<EOF
+    # Debian and Ubuntu use sites-available/sites-enabled; Fedora, RHEL, and
+    # Arch read conf.d, which Arch's default nginx.conf does not include.
+    local SITE
+    if [ -d /etc/nginx/sites-available ]; then
+        SITE=/etc/nginx/sites-available/wg-forge
+    else
+        mkdir -p /etc/nginx/conf.d
+        SITE=/etc/nginx/conf.d/wg-forge.conf
+        if ! grep -qE '^[[:space:]]*include[[:space:]]+/etc/nginx/conf\.d/' /etc/nginx/nginx.conf; then
+            sed -i '0,/^[[:space:]]*http[[:space:]]*{/s//&\n    include \/etc\/nginx\/conf.d\/*.conf;/' /etc/nginx/nginx.conf
+        fi
+    fi
+
+    cat > "$SITE" <<NGINX
 server {
     listen 80;
     server_name $DOMAIN;
@@ -577,17 +594,33 @@ server {
         proxy_set_header X-Real-IP \$remote_addr;
     }
 }
-EOF
+NGINX
 
-    ln -sf /etc/nginx/sites-available/wg-forge /etc/nginx/sites-enabled/wg-forge
-    nginx -t && systemctl reload nginx
+    if [ "$SITE" = /etc/nginx/sites-available/wg-forge ]; then
+        mkdir -p /etc/nginx/sites-enabled
+        ln -sf "$SITE" /etc/nginx/sites-enabled/wg-forge
+    fi
+
+    # SELinux stops nginx from connecting to the dashboard port by default.
+    if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = "Enforcing" ]; then
+        setsebool -P httpd_can_network_connect 1
+    fi
+
+    nginx -t || { echo "✗ nginx rejected the configuration in $SITE"; exit 1; }
+    systemctl enable nginx
+    systemctl restart nginx
 
     # certbot's HTTP-01 challenge is served over port 80, so both ports have to
     # be open before it runs or issuance fails.
     open_firewall 80 tcp
     open_firewall 443 tcp
 
-    certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --email "admin@$DOMAIN" --redirect
+    if ! certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --email "admin@$DOMAIN" --redirect; then
+        echo "✗ certbot could not get a certificate for $DOMAIN"
+        echo "  Check that $DOMAIN points to this server and port 80 is reachable, then run:"
+        echo "  certbot --nginx -d $DOMAIN --redirect"
+        exit 1
+    fi
     echo "✓ HTTPS configured for $DOMAIN"
 }
 
