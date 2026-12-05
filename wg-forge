@@ -1011,50 +1011,84 @@ cmd_total() {
     printf "  %-24s %s\n" "GRAND TOTAL:" "$(bytes_to_human "$GRAND")"
 }
 
+# Copy into place through a temp file in the destination directory, so a
+# running script keeps reading the file it started with and a failed copy
+# leaves the old file intact.
+put_file() {
+    local SRC=$1 DEST=$2 MODE=$3 TMP
+    TMP=$(mktemp "${DEST}.XXXXXX") || return 1
+    if cp "$SRC" "$TMP" && chmod "$MODE" "$TMP"; then
+        mv -f "$TMP" "$DEST"
+    else
+        rm -f "$TMP"
+        return 1
+    fi
+}
+
 cmd_update() {
     [ "$EUID" -ne 0 ] && echo "✗ Run as root" && exit 1
     local REF=${1:-main}
     local BASE_URL="https://raw.githubusercontent.com/Arsh1a/wg-forge/$REF"
+    local UNITS="wg-forge-tracker.service wg-forge-checklimits.service wg-forge-checklimits.timer wg-forge-web.service"
 
     echo "╔══════════════════════════════╗"
     echo "║     wg-forge  Update         ║"
     echo "╚══════════════════════════════╝"
     echo ""
-    # Update systemd units first
+
+    # Download everything before changing anything, so a bad version or a
+    # network failure leaves the current install as it was.
+    local STAGE
+    STAGE=$(mktemp -d) || exit 1
+    trap 'rm -rf "$STAGE"' EXIT
+
+    echo "Downloading $REF..."
+    local f
+    for f in wg-forge wg-forge-tracker $UNITS; do
+        curl -fsSL "$BASE_URL/$f" -o "$STAGE/$f" || {
+            echo "✗ Failed to download $f for '$REF' — nothing was changed"
+            exit 1
+        }
+    done
+
+    local WEB_SRC=""
+    if [ -f /etc/wg-forge/web.conf ]; then
+        if ! curl -fsSL "https://api.github.com/repos/Arsh1a/wg-forge/tarball/$REF" -o "$STAGE/repo.tar.gz" ||
+           ! tar -xzf "$STAGE/repo.tar.gz" -C "$STAGE"; then
+            echo "✗ Failed to download the web dashboard source for '$REF' — nothing was changed"
+            exit 1
+        fi
+        WEB_SRC=$(find "$STAGE" -mindepth 2 -maxdepth 2 -type d -name web | head -1)
+        if [ -z "$WEB_SRC" ]; then
+            echo "✗ Web dashboard source not found in '$REF' — nothing was changed"
+            exit 1
+        fi
+    fi
+    echo "✓ Downloaded"
+
     if [ -d /etc/systemd/system ]; then
-        echo "Updating systemd units..."
-        curl -fsSL "$BASE_URL/wg-forge-tracker.service"         -o /etc/systemd/system/wg-forge-tracker.service
-        curl -fsSL "$BASE_URL/wg-forge-checklimits.service"     -o /etc/systemd/system/wg-forge-checklimits.service
-        curl -fsSL "$BASE_URL/wg-forge-checklimits.timer"       -o /etc/systemd/system/wg-forge-checklimits.timer
-        curl -fsSL "$BASE_URL/wg-forge-web.service"             -o /etc/systemd/system/wg-forge-web.service
+        for f in $UNITS; do
+            put_file "$STAGE/$f" "/etc/systemd/system/$f" 644 || { echo "✗ Failed to install $f"; exit 1; }
+        done
         systemctl daemon-reload
-        systemctl restart wg-forge-tracker wg-forge-checklimits.timer 2>/dev/null || true
         echo "✓ Systemd units updated"
     fi
 
-    # Update tracker binary
-    curl -fsSL "$BASE_URL/wg-forge-tracker" -o /usr/local/bin/wg-forge-tracker
-    chmod 755 /usr/local/bin/wg-forge-tracker
+    put_file "$STAGE/wg-forge-tracker" /usr/local/bin/wg-forge-tracker 755 || {
+        echo "✗ Failed to install wg-forge-tracker"
+        exit 1
+    }
+    if [ -d /etc/systemd/system ]; then
+        systemctl restart wg-forge-tracker wg-forge-checklimits.timer 2>/dev/null || true
+    fi
+    echo "✓ Tracker updated"
 
-    # Update and rebuild web dashboard if it was previously set up
-    if [ -f /etc/wg-forge/web.conf ]; then
+    if [ -n "$WEB_SRC" ]; then
         echo ""
         echo "Updating web dashboard..."
-        local REPO_TMP
-        REPO_TMP=$(mktemp -d)
-        curl -fsSL "https://api.github.com/repos/Arsh1a/wg-forge/tarball/$REF" -o "$REPO_TMP/repo.tar.gz"
-        tar -xzf "$REPO_TMP/repo.tar.gz" -C "$REPO_TMP"
-        local EXTRACTED_DIR
-        EXTRACTED_DIR=$(find "$REPO_TMP" -mindepth 1 -maxdepth 1 -type d | head -1)
-        if [ -n "$EXTRACTED_DIR" ] && [ -d "$EXTRACTED_DIR/web" ]; then
-            cd /tmp
-            rm -rf /opt/wg-forge-web
-            mv "$EXTRACTED_DIR/web" /opt/wg-forge-web
-            echo "✓ Web source updated"
-        else
-            echo "⚠ Web source not found in tarball — skipping web update"
-        fi
-        rm -rf "$REPO_TMP"
+        cd / || exit 1
+        rm -rf /opt/wg-forge-web
+        mv "$WEB_SRC" /opt/wg-forge-web || { echo "✗ Failed to install the web source"; exit 1; }
 
         # Every step below is relative to the build directory, so a failed cd
         # must abort instead of running rm -rf build in the wrong place.
@@ -1070,13 +1104,9 @@ cmd_update() {
         echo "✓ Web dashboard restarted"
     fi
 
-    # Replace the CLI binary last so bash doesn't read the new file mid-execution
     echo ""
-    echo "Updating CLI..."
-    curl -fsSL "$BASE_URL/wg-forge" -o /usr/local/bin/wg-forge
-    chmod 755 /usr/local/bin/wg-forge
-
-    echo "✓ wg-forge updated successfully"
+    put_file "$STAGE/wg-forge" /usr/local/bin/wg-forge 755 || { echo "✗ Failed to install wg-forge"; exit 1; }
+    echo "✓ wg-forge updated to $REF"
 }
 
 cmd_web() {
