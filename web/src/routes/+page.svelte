@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { enhance } from '$app/forms';
+  import { enhance, deserialize } from '$app/forms';
   import Button from '$lib/components/Button.svelte';
   import Input from '$lib/components/Input.svelte';
   import Badge from '$lib/components/Badge.svelte';
@@ -23,6 +23,7 @@
   let copied       = $state(false);
   let regenerating = $state(false);
   let regenConfirm = $state(false);
+  let shareError   = $state('');
 
   let selected = $state<Set<string>>(new Set());
 
@@ -69,6 +70,7 @@
     configText   = '';
     qrDataUrl    = '';
     shareLoading = true;
+    shareError   = '';
     copied       = false;
     try {
       const res = await fetch(`/api/config/${encodeURIComponent(name)}`);
@@ -76,6 +78,9 @@
       const d = await res.json();
       configText = d.config;
       qrDataUrl  = await QRCode.toDataURL(configText, { width: 256, margin: 2 });
+    } catch {
+      configText = '';
+      qrDataUrl  = '';
     } finally {
       shareLoading = false;
     }
@@ -86,18 +91,36 @@
     configText   = '';
     qrDataUrl    = '';
     regenConfirm = false;
+    shareError   = '';
   }
 
   async function regenerateKey() {
     if (!shareClient) return;
+    const name = shareClient;
     regenerating = true;
     regenConfirm = false;
+    shareError   = '';
     try {
       const fd = new FormData();
-      fd.set('name', shareClient);
+      fd.set('name', name);
       fd.set('action', 'regenerate');
-      await fetch('/?/action', { method: 'POST', body: fd });
-      await openShare(shareClient);
+      const res = await fetch('/?/action', {
+        method: 'POST',
+        body: fd,
+        headers: { 'x-sveltekit-action': 'true' }
+      });
+      const result = deserialize(await res.text());
+      if (result.type === 'failure') {
+        shareError = String(result.data?.error ?? 'Failed to regenerate key');
+        return;
+      }
+      if (result.type === 'error') {
+        shareError = 'Failed to regenerate key';
+        return;
+      }
+      await openShare(name);
+    } catch {
+      shareError = 'Failed to regenerate key';
     } finally {
       regenerating = false;
     }
@@ -473,6 +496,10 @@
           {#if copied}<Icon name="check" size={13} class="text-[#82c096]" /> Copied{:else}<Icon name="copy" size={13} /> Copy{/if}
         </button>
       </div>
+
+      {#if shareError}
+        <p class="rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-sm text-accent-soft">{shareError}</p>
+      {/if}
 
       <div class="flex flex-wrap items-center gap-3">
         <Button onclick={downloadConfig}>
