@@ -35,7 +35,7 @@
   );
 
   const activeCount   = $derived(data.clients.filter((c: Client) => c.status === 'active').length);
-  const totalSession  = $derived(data.clients.reduce((s: number, c: Client) => s + c.sessionBytes, 0));
+  const totalUsed  = $derived(data.clients.reduce((s: number, c: Client) => s + c.usedBytes, 0));
   const totalLifetime = $derived(data.clients.reduce((s: number, c: Client) => s + c.lifetimeBytes, 0));
 
   const allNames    = $derived(filtered.map((c: Client) => c.name));
@@ -176,7 +176,7 @@
         {/snippet}
         {@render metric('Clients',  String(data.clients.length))}
         {@render metric('Active',   String(activeCount), `/ ${data.clients.length}`)}
-        {@render metric('Session',  humanBytes(totalSession))}
+        {@render metric('Used',     humanBytes(totalUsed))}
         {@render metric('Lifetime', humanBytes(totalLifetime))}
       </div>
     </section>
@@ -270,7 +270,7 @@
                   <div class="min-w-37.5">
                     <div class="mb-1.5 flex items-center justify-between gap-2 font-mono text-xs">
                       <span class="tnum text-gray-300">
-                        {c.sessionHuman}{#if c.limitBytes}<span class="text-muted"> / {c.limitHuman}</span>{/if}
+                        {c.usedHuman}{#if c.limitBytes}<span class="text-muted"> / {c.limitHuman}</span>{/if}
                       </span>
                       {#if c.usagePct}
                         <span class="tnum font-medium {Number(c.usagePct) >= 90 ? 'text-accent-soft' : 'text-muted'}">{c.usagePct}%</span>

@@ -110,7 +110,7 @@ describe('getClients', () => {
       status: 'active',
       limitBytes: GB,
       limitHuman: '1.00 GB',
-      sessionHuman: '200.00 MB',
+      usedHuman: '200.00 MB',
       lifetimeHuman: '512.00 MB',
       usagePct: '19.5',
       lastSeen: '30s ago'
@@ -121,7 +121,7 @@ describe('getClients', () => {
       ip: '10.99.0.4',
       limitBytes: 0,
       limitHuman: 'unlimited',
-      sessionHuman: '0 B',
+      usedHuman: '0 B',
       usagePct: null,
       lastSeen: 'never'
     });
@@ -139,6 +139,38 @@ describe('getClients', () => {
     expect(carol.usagePct).toBe('100.0');
   });
 
+  it('adds growth since the last check to the recorded usage', () => {
+    mockFiles({
+      [FORGE_CONF]: 'WG_INTERFACE="wg0"\n',
+      [CLIENTS_FILE]: 'erin:PUBKEY_E:10.99.0.8/32\n',
+      [LIMITS_FILE]: `erin:${GB}:${500 * MB}:active:0:${400 * MB}\n`,
+      [TOTAL_FILE]: ''
+    });
+    execFileSync.mockReturnValue(dumpPeer('PUBKEY_E', 0, 300 * MB, 200 * MB));
+    expect(getClients()[0].usedBytes).toBe(600 * MB);
+  });
+
+  it('keeps recorded usage after the peer counter resets', () => {
+    mockFiles({
+      [FORGE_CONF]: 'WG_INTERFACE="wg0"\n',
+      [CLIENTS_FILE]: 'erin:PUBKEY_E:10.99.0.8/32\n',
+      [LIMITS_FILE]: `erin:${GB}:${500 * MB}:active:0:${400 * MB}\n`,
+      [TOTAL_FILE]: ''
+    });
+    execFileSync.mockReturnValue(dumpPeer('PUBKEY_E', 0, 10 * MB, 10 * MB));
+    expect(getClients()[0].usedBytes).toBe(520 * MB);
+  });
+
+  it('shows recorded usage for a client whose peer is not loaded', () => {
+    mockFiles({
+      [FORGE_CONF]: 'WG_INTERFACE="wg0"\n',
+      [CLIENTS_FILE]: 'erin:PUBKEY_E:10.99.0.8/32\n',
+      [LIMITS_FILE]: `erin:${GB}:${GB}:disabled:0:${GB}\n`,
+      [TOTAL_FILE]: ''
+    });
+    expect(getClients()[0]).toMatchObject({ usedBytes: GB, usagePct: '100.0' });
+  });
+
   it('falls back to defaults when wg dump is unavailable', () => {
     mockFiles({
       [FORGE_CONF]: 'WG_INTERFACE="wg0"\n',
@@ -152,7 +184,7 @@ describe('getClients', () => {
     const dave = getClients()[0];
     expect(dave).toMatchObject({
       status: 'active',
-      sessionHuman: '0 B',
+      usedHuman: '0 B',
       lastSeen: 'never',
       usagePct: null
     });

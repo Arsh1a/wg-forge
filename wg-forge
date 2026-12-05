@@ -97,6 +97,63 @@ update_lifetime() {
 
 lim_set_field() { file_set_field "$LIMITS_FILE" "$1" "$2" "$3"; }
 
+# limits.conf lines are name:limit:used:status:expiry:last_counter. "used" is
+# what counts toward the limit; "last_counter" is the peer's transfer counter
+# at the last check. Older lines have no last_counter, and for them "used"
+# held the counter.
+lim_last_counter() {
+    local LAST
+    LAST=$(echo "$1" | cut -d: -f6)
+    [ -z "$LAST" ] && LAST=$(echo "$1" | cut -d: -f3)
+    echo "${LAST:-0}"
+}
+
+# WireGuard's per-peer counters restart at zero when the interface restarts or
+# the peer is re-added, so a counter below the last value seen counts from zero.
+usage_delta() {
+    local LAST=${1:-0} RAW=${2:-0}
+    if [ "$RAW" -ge "$LAST" ]; then echo $((RAW - LAST)); else echo "$RAW"; fi
+}
+
+peer_raw_bytes() {
+    local INFO RX TX
+    INFO=$(wg_peer_info "$1")
+    [ -z "$INFO" ] && return 1
+    read -r _ _ _ _ _ RX TX _ <<< "$INFO"
+    echo $((RX + TX))
+}
+
+current_usage() {
+    local LIM_LINE=$1 RAW=$2 USED
+    USED=$(echo "$LIM_LINE" | cut -d: -f3)
+    USED=${USED:-0}
+    [ -z "$RAW" ] && echo "$USED" && return
+    echo $((USED + $(usage_delta "$(lim_last_counter "$LIM_LINE")" "$RAW")))
+}
+
+# Add what a client's peer has transferred since the last check to its usage
+# and lifetime totals.
+account_usage() {
+    local NAME=$1 PUB=$2 RAW LIM_LINE DELTA
+    RAW=$(peer_raw_bytes "$PUB") || return 0
+    LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
+    [ -z "$LIM_LINE" ] && return 0
+    DELTA=$(usage_delta "$(lim_last_counter "$LIM_LINE")" "$RAW")
+    [ "$DELTA" -eq 0 ] && [ "$(echo "$LIM_LINE" | cut -d: -f6)" = "$RAW" ] && return 0
+    awk -F: -v n="$NAME" -v u="$(current_usage "$LIM_LINE" "$RAW")" -v r="$RAW" \
+        'BEGIN{OFS=":"} $1==n{$3=u; $6=r} {print}' \
+        "$LIMITS_FILE" | atomic_write "$LIMITS_FILE"
+    update_lifetime "$NAME" "$DELTA"
+}
+
+disable_client() {
+    local NAME=$1 PUB=$2 IP=$3
+    account_usage "$NAME" "$PUB"
+    wg set "$WG_INTERFACE" peer "$PUB" remove 2>/dev/null
+    lim_set_field "$NAME" 4 "disabled"
+    peer_conf_write "$NAME" "$PUB" "$IP" "#"
+}
+
 # Matches a client's [Peer] block in wg0.conf in every form it can take: active,
 # commented out by disable, or the legacy "# DISABLED" form written before the
 # disable logic commented the whole block.
@@ -564,7 +621,7 @@ cmd_add() {
         EXPIRY_EPOCH=$(( $(date +%s) + $(duration_to_seconds "$EXPIRY") ))
     fi
 
-    echo "$FULLNAME:$LIMIT_BYTES:0:active:$EXPIRY_EPOCH" >> "$LIMITS_FILE"
+    echo "$FULLNAME:$LIMIT_BYTES:0:active:$EXPIRY_EPOCH:0" >> "$LIMITS_FILE"
     file_has "$TOTAL_FILE" "$FULLNAME" || echo "$FULLNAME:0" >> "$TOTAL_FILE"
 
     local NOTE
@@ -616,7 +673,7 @@ cmd_show() {
     LINE=$(file_line "$CLIENTS_FILE" "$NAME")
     [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
 
-    local PUB IP LIM_LINE LIMIT_BYTES STATUS EXPIRY LIFETIME
+    local PUB IP LIM_LINE LIMIT_BYTES STATUS EXPIRY LIFETIME USED
     PUB=$(echo "$LINE"             | cut -d: -f2)
     IP=$(echo "$LINE"              | cut -d: -f3)
     LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
@@ -624,6 +681,7 @@ cmd_show() {
     STATUS=$(echo "$LIM_LINE"      | cut -d: -f4)
     EXPIRY=$(echo "$LIM_LINE"      | cut -d: -f5)
     LIFETIME=$(file_line "$TOTAL_FILE" "$NAME" | cut -d: -f2)
+    USED=$(current_usage "$LIM_LINE" "$(peer_raw_bytes "$PUB")")
 
     echo "╔══════════════════════════════════════╗"
     printf  "║  Client: %-28s║\n" "$NAME"
@@ -632,28 +690,25 @@ cmd_show() {
     printf "  %-18s %s\n" "Status:"        "${STATUS:-active}"
     if [ "${LIMIT_BYTES:-0}" -gt 0 ]; then
         printf "  %-18s %s\n" "Limit:"     "$(bytes_to_human "$LIMIT_BYTES")"
+        printf "  %-18s %s (%s%%)\n" "Used:" "$(bytes_to_human "$USED")" \
+            "$(echo "scale=1; $USED*100/$LIMIT_BYTES" | bc)"
     else
         printf "  %-18s %s\n" "Limit:"     "unlimited"
+        printf "  %-18s %s\n" "Used:"      "$(bytes_to_human "$USED")"
     fi
     printf "  %-18s %s\n" "Lifetime used:" "$(bytes_to_human "${LIFETIME:-0}")"
     printf "  %-18s %s\n" "Expires:"        "$(expiry_remaining "${EXPIRY:-0}")"
     echo ""
 
-    local INFO HS RX TX TOTAL
+    local INFO HS RX TX
     INFO=$(wg_peer_info "$PUB")
     if [ -n "$INFO" ]; then
         HS=$(echo "$INFO"   | awk '{print $5}')
         RX=$(echo "$INFO"   | awk '{print $6}')
         TX=$(echo "$INFO"   | awk '{print $7}')
-        TOTAL=$((RX + TX))
         printf "  %-18s %s\n" "Last handshake:" "$(handshake_age "$HS")"
         printf "  %-18s %s\n" "Downloaded:"     "$(bytes_to_human "$RX")"
         printf "  %-18s %s\n" "Uploaded:"       "$(bytes_to_human "$TX")"
-        printf "  %-18s %s\n" "Session total:"  "$(bytes_to_human "$TOTAL")"
-        if [ "${LIMIT_BYTES:-0}" -gt 0 ]; then
-            printf "  %-18s %s%%\n" "Usage:" \
-                "$(echo "scale=1; $TOTAL*100/$LIMIT_BYTES" | bc)"
-        fi
     else
         printf "  %-18s %s\n" "Last handshake:" "never"
     fi
@@ -680,11 +735,11 @@ cmd_list() {
     printf "║  wg-forge Clients (%d total)%67s║\n" "$COUNT" ""
     echo "╚══════════════════════════════════════════════════════════════════════════════════════════════════╝"
     printf "  %-22s %-13s %-10s %-10s %-12s %-12s %-12s %s\n" \
-        "NAME" "IP" "STATUS" "SESSION" "LIMIT" "LIFETIME" "LAST SEEN" "EXPIRES"
+        "NAME" "IP" "STATUS" "USED" "LIMIT" "LIFETIME" "LAST SEEN" "EXPIRES"
     echo "  ──────────────────────────────────────────────────────────────────────────────────────────────"
 
     grep -v "^#" "$CLIENTS_FILE" | while IFS=: read -r NAME PUB IP; do
-        local LIM_LINE LIMIT_BYTES STATUS EXPIRY LIFETIME INFO TOTAL_H HS
+        local LIM_LINE LIMIT_BYTES STATUS EXPIRY LIFETIME INFO USED_H HS RAW
         LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
         LIMIT_BYTES=$(echo "$LIM_LINE" | cut -d: -f2)
         STATUS=$(echo "$LIM_LINE"      | cut -d: -f4)
@@ -692,16 +747,18 @@ cmd_list() {
         LIFETIME=$(file_line "$TOTAL_FILE" "$NAME" | cut -d: -f2)
         INFO=$(wg_peer_info "$PUB")
 
+        RAW=""
         if [ -n "$INFO" ]; then
             local HS_RAW RX TX
             HS_RAW=$(echo "$INFO" | awk '{print $5}')
             RX=$(echo "$INFO"     | awk '{print $6}')
             TX=$(echo "$INFO"     | awk '{print $7}')
-            TOTAL_H=$(bytes_to_human $((RX + TX)))
+            RAW=$((RX + TX))
             HS=$(handshake_age "$HS_RAW")
         else
-            TOTAL_H="0B"; HS="never"
+            HS="never"
         fi
+        USED_H=$(bytes_to_human "$(current_usage "$LIM_LINE" "$RAW")")
 
         local LIMIT_H
         LIMIT_H=$([ "${LIMIT_BYTES:-0}" -gt 0 ] \
@@ -709,7 +766,7 @@ cmd_list() {
 
         printf "  %-22s %-13s %-10s %-10s %-12s %-12s %-12s %s\n" \
             "$NAME" "${IP%/32}" "${STATUS:-active}" \
-            "$TOTAL_H" "$LIMIT_H" \
+            "$USED_H" "$LIMIT_H" \
             "$(bytes_to_human "${LIFETIME:-0}")" "$HS" \
             "$(expiry_remaining "${EXPIRY:-0}")"
     done
@@ -723,9 +780,7 @@ cmd_disable() {
     [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
     PUB=$(echo "$LINE" | cut -d: -f2)
     IP=$(echo "$LINE"  | cut -d: -f3)
-    wg set "$WG_INTERFACE" peer "$PUB" remove 2>/dev/null
-    lim_set_field "$NAME" 4 "disabled"
-    peer_conf_write "$NAME" "$PUB" "$IP" "#"
+    disable_client "$NAME" "$PUB" "$IP"
     echo "✓ Client '$NAME' disabled"
 }
 
@@ -737,9 +792,12 @@ cmd_enable() {
     [ -z "$LINE" ] && echo "✗ Client '$NAME' not found" && exit 1
     PUB=$(echo "$LINE" | cut -d: -f2)
     IP=$(echo "$LINE"  | cut -d: -f3)
+    local RAW
+    account_usage "$NAME" "$PUB"
+    RAW=$(peer_raw_bytes "$PUB") || RAW=0
     wg set "$WG_INTERFACE" peer "$PUB" allowed-ips "${IP%/32}/32"
-    awk -F: -v n="$NAME" \
-        'BEGIN{OFS=":"} $1==n{$3="0";$4="active"} {print}' \
+    awk -F: -v n="$NAME" -v r="$RAW" \
+        'BEGIN{OFS=":"} $1==n{$3="0"; $4="active"; $6=r} {print}' \
         "$LIMITS_FILE" | atomic_write "$LIMITS_FILE"
     peer_conf_write "$NAME" "$PUB" "$IP"
     echo "✓ Client '$NAME' enabled and usage reset"
@@ -777,6 +835,7 @@ cmd_extend() {
         IP=$(echo "$LINE"  | cut -d: -f3)
         wg set "$WG_INTERFACE" peer "$PUB" allowed-ips "${IP%/32}/32"
         lim_set_field "$NAME" 4 "active"
+        lim_set_field "$NAME" 6 0
         peer_conf_write "$NAME" "$PUB" "$IP"
         echo "✓ Client '$NAME' extended by $EXTRA and re-enabled"
     else
@@ -864,8 +923,10 @@ cmd_regenerate() {
     printf "%s" "$PRIV" > "/etc/wireguard/keys/${NAME}.key"
     chmod 600 "/etc/wireguard/keys/${NAME}.key"
 
+    account_usage "$NAME" "$OLD_PUB"
     wg set "$WG_INTERFACE" peer "$OLD_PUB" remove 2>/dev/null
     file_set_field "$CLIENTS_FILE" "$NAME" 2 "$PUB"
+    lim_set_field "$NAME" 6 0
 
     # A disabled client stays disabled across a key rotation.
     if [ "$STATUS" = "disabled" ]; then
@@ -884,56 +945,28 @@ cmd_regenerate() {
 
 cmd_checklimits() {
     grep -v "^#" "$CLIENTS_FILE" | while IFS=: read -r NAME PUB IP; do
-        local INFO RX TX TOTAL LIM_LINE LIMIT_BYTES LAST STATUS EXPIRY
+        local LIM_LINE LIMIT_BYTES USED STATUS EXPIRY
         LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
         [ -z "$LIM_LINE" ] && continue
-        LIMIT_BYTES=$(echo "$LIM_LINE" | cut -d: -f2)
-        LAST=$(echo "$LIM_LINE"        | cut -d: -f3)
-        STATUS=$(echo "$LIM_LINE"      | cut -d: -f4)
-        EXPIRY=$(echo "$LIM_LINE"      | cut -d: -f5)
+        STATUS=$(echo "$LIM_LINE" | cut -d: -f4)
+        EXPIRY=$(echo "$LIM_LINE" | cut -d: -f5)
+        [ "$STATUS" = "active" ] || continue
 
-        # Disable if past its expiry time. Checked before the handshake guard
-        # below so it applies even to clients that have never connected.
-        if [ -n "$EXPIRY" ] && [ "$EXPIRY" != "0" ] && \
-           [ "$(date +%s)" -ge "$EXPIRY" ] && \
-           [ "$STATUS" = "active" ]; then
-            wg set "$WG_INTERFACE" peer "$PUB" remove 2>/dev/null
-            lim_set_field "$NAME" 4 "disabled"
-            peer_conf_write "$NAME" "$PUB" "$IP" "#"
+        if [ -n "$EXPIRY" ] && [ "$EXPIRY" != "0" ] && [ "$(date +%s)" -ge "$EXPIRY" ]; then
+            disable_client "$NAME" "$PUB" "$IP"
             echo "$(date '+%Y-%m-%d %H:%M:%S') | $NAME disabled - expired" \
                 >> /var/log/wg-forge.log
             continue
         fi
 
-        INFO=$(wg_peer_info "$PUB")
-        [ -z "$INFO" ] && continue
+        account_usage "$NAME" "$PUB"
+        LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
+        LIMIT_BYTES=$(echo "$LIM_LINE" | cut -d: -f2)
+        USED=$(echo "$LIM_LINE"        | cut -d: -f3)
 
-        RX=$(echo "$INFO"    | awk '{print $6}')
-        TX=$(echo "$INFO"    | awk '{print $7}')
-        TOTAL=$((RX + TX))
-
-        # Update session counter
-        lim_set_field "$NAME" 3 "$TOTAL"
-
-        # Update lifetime
-        file_has "$TOTAL_FILE" "$NAME" || echo "$NAME:0" >> "$TOTAL_FILE"
-        if [ "$TOTAL" -gt "${LAST:-0}" ]; then
-            local DIFF OLD_L
-            DIFF=$((TOTAL - ${LAST:-0}))
-            OLD_L=$(file_line "$TOTAL_FILE" "$NAME" | cut -d: -f2)
-            awk -F: -v n="$NAME" -v v="$((OLD_L + DIFF))" \
-                'BEGIN{OFS=":"} $1==n{$2=v} {print}' \
-                "$TOTAL_FILE" | atomic_write "$TOTAL_FILE"
-        fi
-
-        # Disable if over limit
-        if [ "${LIMIT_BYTES:-0}" -gt 0 ] && \
-           [ "$TOTAL" -ge "$LIMIT_BYTES" ] && \
-           [ "$STATUS" = "active" ]; then
-            wg set "$WG_INTERFACE" peer "$PUB" remove 2>/dev/null
-            lim_set_field "$NAME" 4 "disabled"
-            peer_conf_write "$NAME" "$PUB" "$IP" "#"
-            echo "$(date '+%Y-%m-%d %H:%M:%S') | $NAME disabled - $(bytes_to_human "$TOTAL") used" \
+        if [ "${LIMIT_BYTES:-0}" -gt 0 ] && [ "${USED:-0}" -ge "$LIMIT_BYTES" ]; then
+            disable_client "$NAME" "$PUB" "$IP"
+            echo "$(date '+%Y-%m-%d %H:%M:%S') | $NAME disabled - $(bytes_to_human "$USED") used" \
                 >> /var/log/wg-forge.log
         fi
     done

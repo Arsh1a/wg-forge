@@ -14,7 +14,8 @@ interface PeerDump {
 
 interface LimitEntry {
   limitBytes: number;
-  sessionBytes: number;
+  usedBytes: number;
+  lastCounter: number;
   status: string;
   expiryEpoch: number;
 }
@@ -26,8 +27,8 @@ export interface Client {
   status: string;
   limitBytes: number;
   limitHuman: string;
-  sessionBytes: number;
-  sessionHuman: string;
+  usedBytes: number;
+  usedHuman: string;
   lifetimeBytes: number;
   lifetimeHuman: string;
   usagePct: string | null;
@@ -68,6 +69,16 @@ function expiryToHuman(epoch: number): string {
   if (d < 3600)     return `${Math.floor(d / 60)}m left`;
   if (d < 86400)    return `${Math.floor(d / 3600)}h left`;
   return `${Math.floor(d / 86400)}d left`;
+}
+
+// Usage counted toward the limit, plus whatever the peer has transferred since
+// checklimits last recorded it. A counter below the last value seen means the
+// peer was re-added, so it counts from zero.
+function currentUsage(lim: LimitEntry | undefined, raw: number | null): number {
+  const used = lim?.usedBytes ?? 0;
+  if (raw === null) return used;
+  const last = lim?.lastCounter ?? used;
+  return used + (raw >= last ? raw - last : raw);
 }
 
 function getWgDump(iface: string): string {
@@ -122,10 +133,11 @@ export function getClients(): Client[] {
 
   const limits: Record<string, LimitEntry> = {};
   readLines(LIMITS_FILE).forEach((l) => {
-    const [name, limitBytes, sessionBytes, status, expiry] = l.split(':');
+    const [name, limitBytes, usedBytes, status, expiry, lastCounter] = l.split(':');
     limits[name] = {
       limitBytes: Number(limitBytes),
-      sessionBytes: Number(sessionBytes),
+      usedBytes: Number(usedBytes) || 0,
+      lastCounter: lastCounter ? Number(lastCounter) : Number(usedBytes) || 0,
       status,
       expiryEpoch: Number(expiry) || 0
     };
@@ -141,7 +153,8 @@ export function getClients(): Client[] {
     const [name, pubkey, ip] = l.split(':');
     const peer    = peers[pubkey] ?? {};
     const lim     = limits[name] ?? {};
-    const session = ((peer as PeerDump).rx ?? 0) + ((peer as PeerDump).tx ?? 0);
+    const raw     = peers[pubkey] ? peers[pubkey].rx + peers[pubkey].tx : null;
+    const used    = currentUsage(limits[name], raw);
     const lifetime = totals[name] ?? 0;
 
     let lastSeen = 'never';
@@ -159,12 +172,12 @@ export function getClients(): Client[] {
       status:        lim.status ?? 'active',
       limitBytes:    lim.limitBytes ?? 0,
       limitHuman:    lim.limitBytes ? bytesToHuman(lim.limitBytes) : 'unlimited',
-      sessionBytes:  session,
-      sessionHuman:  bytesToHuman(session),
+      usedBytes:     used,
+      usedHuman:     bytesToHuman(used),
       lifetimeBytes: lifetime,
       lifetimeHuman: bytesToHuman(lifetime),
       usagePct:      lim.limitBytes
-        ? Math.min(100, (session / lim.limitBytes) * 100).toFixed(1)
+        ? Math.min(100, (used / lim.limitBytes) * 100).toFixed(1)
         : null,
       lastSeen,
       expiryEpoch:   lim.expiryEpoch ?? 0,

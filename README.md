@@ -19,7 +19,7 @@ The web dashboard lets you manage clients from a browser. It is set up as part o
 
 - Add, remove, disable, and enable clients
 - Extend bandwidth limits
-- See live session usage and last-seen time
+- See usage against each limit, lifetime usage, and last-seen time
 - Protected by a secret URL (only people with the link can reach the login page)
 
 To see your dashboard URL and credentials at any time:

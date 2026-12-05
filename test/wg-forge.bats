@@ -197,6 +197,58 @@ EOF
   ! valid_name ""
 }
 
+# ── usage accounting (wg_peer_info stubbed) ─────────────────────
+
+seed_usage() {
+  LIMITS_FILE="$BATS_TEST_TMPDIR/limits.conf"
+  TOTAL_FILE="$BATS_TEST_TMPDIR/total.conf"
+  printf '# wg-forge data\n%s\n' "$1" > "$LIMITS_FILE"
+  printf '# wg-forge data\nalice:1000\n' > "$TOTAL_FILE"
+  wg_peer_info() {
+    [ -n "$PEER_RX" ] || return 0
+    printf 'PUB\t(none)\t1.2.3.4:5\t10.99.0.3/32\t0\t%s\t%s\t25\n' "$PEER_RX" "$PEER_TX"
+  }
+}
+
+@test "usage_delta: counts from zero after a counter reset" {
+  [ "$(usage_delta 500 600)" = "100" ]
+  [ "$(usage_delta 500 30)" = "30" ]
+}
+
+@test "account_usage: adds the growth since the last check" {
+  seed_usage "alice:0:500:active:0:500"
+  PEER_RX=400 PEER_TX=200 account_usage alice PUB
+  grep -q '^alice:0:600:active:0:600$' "$LIMITS_FILE"
+  grep -q '^alice:1100$' "$TOTAL_FILE"
+}
+
+@test "account_usage: keeps usage and lifetime when the counter resets" {
+  seed_usage "alice:0:500:active:0:500"
+  PEER_RX=20 PEER_TX=10 account_usage alice PUB
+  grep -q '^alice:0:530:active:0:30$' "$LIMITS_FILE"
+  grep -q '^alice:1030$' "$TOTAL_FILE"
+}
+
+@test "account_usage: migrates a legacy line without a last counter" {
+  seed_usage "alice:100:40:active"
+  PEER_RX=30 PEER_TX=20 account_usage alice PUB
+  grep -q '^alice:100:50:active::50$' "$LIMITS_FILE"
+  grep -q '^alice:1010$' "$TOTAL_FILE"
+}
+
+@test "account_usage: no change when the peer is not loaded" {
+  seed_usage "alice:0:500:active:0:500"
+  PEER_RX="" account_usage alice PUB
+  grep -q '^alice:0:500:active:0:500$' "$LIMITS_FILE"
+  grep -q '^alice:1000$' "$TOTAL_FILE"
+}
+
+@test "current_usage: stored usage plus unrecorded growth" {
+  [ "$(current_usage "alice:0:500:active:0:500" 650)" = "650" ]
+  [ "$(current_usage "alice:0:500:active:0:500" 20)" = "520" ]
+  [ "$(current_usage "alice:0:500:active:0:500" "")" = "500" ]
+}
+
 # ── peer_conf_write / peer_conf_remove ──────────────────────────
 
 # Writes a two-peer wg0.conf into WG_CONF for the tests below.
