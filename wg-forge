@@ -414,7 +414,7 @@ EOF
     echo ""
     read -rp "Set up web dashboard? [y/N]: " WANT_WEB
     if [[ "$WANT_WEB" =~ ^[Yy]$ ]]; then
-        cmd_setup_web
+        cmd_setup_web "$VPS_IP"
     else
         echo ""
         echo "  Run 'wg-forge add <name>' to create your first client."
@@ -422,6 +422,7 @@ EOF
 }
 
 cmd_setup_web() {
+    local SERVER_IP=$1
     echo ""
     echo "── Web Dashboard Setup ─────────────────"
 
@@ -462,9 +463,7 @@ cmd_setup_web() {
         ORIGIN="https://$WEB_DOMAIN"
         LISTEN_HOST="127.0.0.1"
     else
-        local PUBLIC_IP
-        PUBLIC_IP=$(curl -fsSL --max-time 5 https://api.ipify.org 2>/dev/null || echo "localhost")
-        ORIGIN="http://${PUBLIC_IP}:${WEB_PORT}"
+        ORIGIN="http://${SERVER_IP}:${WEB_PORT}"
     fi
 
     cat > /etc/wg-forge/web.conf <<EOF
@@ -1123,13 +1122,13 @@ cmd_web() {
     # shellcheck source=/dev/null
     source "$conf"
 
-    local BASE_URL
-    if [ -n "$WEB_DOMAIN" ]; then
-        BASE_URL="https://$WEB_DOMAIN"
-    else
-        local PUBLIC_IP
-        PUBLIC_IP=$(curl -fsSL --max-time 5 https://api.ipify.org 2>/dev/null || echo "localhost")
-        BASE_URL="http://${PUBLIC_IP}:${WEB_PORT}"
+    local BASE_URL="$ORIGIN"
+    if [ -z "$BASE_URL" ]; then
+        if [ -n "$WEB_DOMAIN" ]; then
+            BASE_URL="https://$WEB_DOMAIN"
+        else
+            BASE_URL="http://$(echo "$VPS_ENDPOINT" | cut -d: -f1):${WEB_PORT}"
+        fi
     fi
 
     echo ""
