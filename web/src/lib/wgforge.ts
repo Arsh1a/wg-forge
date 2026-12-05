@@ -193,4 +193,6 @@ export function runForge(args: string[]): string {
 }
 
 export const CLIENT_NAME_RE = /^[a-zA-Z0-9._-]+$/;
-export const AMOUNT_RE = /^[0-9]+(\.[0-9]+)?[a-zA-Z]*$/;
+// Must accept exactly what the CLI's human_to_bytes and duration_to_seconds do.
+export const SIZE_RE = /^[0-9]+(\.[0-9]+)?\s*(([kmgt])(i?b)?|b)?$/i;
+export const DURATION_RE = /^[0-9]+[wdhms]?$/i;

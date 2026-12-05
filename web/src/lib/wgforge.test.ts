@@ -14,7 +14,7 @@ vi.mock('child_process', () => ({
   execFileSync: (...args: unknown[]) => execFileSync(...args)
 }));
 
-import { getConfig, getClients, buildClientConfig } from './wgforge';
+import { getConfig, getClients, buildClientConfig, SIZE_RE, DURATION_RE } from './wgforge';
 
 const FORGE_CONF = '/etc/wg-forge/config.conf';
 const CLIENTS_FILE = '/etc/wireguard/clients.conf';
@@ -309,5 +309,33 @@ describe('buildClientConfig', () => {
       '10.99.0.3/32'
     );
     expect(conf).toContain('AllowedIPs = 10.0.0.0/8, 192.168.1.0/24');
+  });
+});
+
+describe('SIZE_RE', () => {
+  it('accepts the sizes the CLI accepts', () => {
+    for (const v of ['2048', '512B', '500MB', '10G', '10gb', '1.5TB', '2GiB', '5 MB']) {
+      expect(SIZE_RE.test(v), v).toBe(true);
+    }
+  });
+
+  it('rejects unknown units', () => {
+    for (const v of ['10X', '10GBs', '1h', 'abc', '', 'never']) {
+      expect(SIZE_RE.test(v), v).toBe(false);
+    }
+  });
+});
+
+describe('DURATION_RE', () => {
+  it('accepts the durations the CLI accepts', () => {
+    for (const v of ['3600', '45s', '90m', '12h', '30d', '30D', '2w']) {
+      expect(DURATION_RE.test(v), v).toBe(true);
+    }
+  });
+
+  it('rejects unknown units and compound durations', () => {
+    for (const v of ['30days', '1h30m', '10GB', '', 'never']) {
+      expect(DURATION_RE.test(v), v).toBe(false);
+    }
   });
 });

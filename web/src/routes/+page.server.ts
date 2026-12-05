@@ -4,7 +4,8 @@ import {
   getConfig,
   runForge,
   CLIENT_NAME_RE,
-  AMOUNT_RE
+  SIZE_RE,
+  DURATION_RE
 } from '$lib/wgforge.js';
 import { fail, redirect } from '@sveltejs/kit';
 
@@ -28,8 +29,12 @@ export const actions: Actions = {
     if (!CLIENT_NAME_RE.test(name)) {
       return fail(400, { error: 'Name may only contain letters, digits, ".", "-" and "_"' });
     }
-    if (limit && !AMOUNT_RE.test(limit)) return fail(400, { error: 'Invalid limit' });
-    if (expiry && !AMOUNT_RE.test(expiry)) return fail(400, { error: 'Invalid expiry' });
+    if (limit && !SIZE_RE.test(limit)) {
+      return fail(400, { error: 'Invalid limit. Use a size such as 500MB, 10GB or 1TB' });
+    }
+    if (expiry && expiry !== 'never' && !DURATION_RE.test(expiry)) {
+      return fail(400, { error: 'Invalid expiry. Use a duration such as 90m, 12h, 30d or 2w' });
+    }
 
     // expiry is positional after limit in the CLI, so fill the limit slot with
     // 0 (= no limit) when an expiry is given without a limit.
@@ -57,7 +62,12 @@ export const actions: Actions = {
     const needsAmount = act === 'extend' || act === 'setexpiry';
     if (needsAmount) {
       if (!amount) return fail(400, { error: 'Amount is required' });
-      if (amount !== 'never' && !AMOUNT_RE.test(amount)) return fail(400, { error: 'Invalid amount' });
+      if (act === 'extend' && !SIZE_RE.test(amount)) {
+        return fail(400, { error: 'Invalid amount. Use a size such as 500MB, 10GB or 1TB' });
+      }
+      if (act === 'setexpiry' && amount !== 'never' && !DURATION_RE.test(amount)) {
+        return fail(400, { error: 'Invalid expiry. Use a duration such as 90m, 12h, 30d, 2w or never' });
+      }
     }
 
     try {

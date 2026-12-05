@@ -61,7 +61,9 @@ wg-forge setexpiry john 7d        # (re)set expiry to 7 days from now
 wg-forge setexpiry john never     # clear the expiry
 ```
 
-Durations are `w` (weeks), `d` (days), `h` (hours), or `m` (minutes) — e.g. `2w`, `30d`, `12h`, `90m`. A bare number is seconds.
+Durations are `w` (weeks), `d` (days), `h` (hours), `m` (minutes), or `s` (seconds) — e.g. `2w`, `30d`, `12h`, `90m`. A bare number is seconds.
+
+Sizes for limits and `extend` use `KB`, `MB`, `GB`, or `TB` (also `K`, `M`, `G`, `T`, or `GiB` style), all powers of 1024 — e.g. `500MB`, `10G`, `1.5TB`. A bare number is bytes. Anything else is rejected.
 
 Enforcement runs on the same schedule as the bandwidth check (`wg-forge-checklimits.timer`): once a client is past its expiry it is disabled (peer removed and commented out in `wg0.conf` so it stays revoked across reboots). `wg-forge enable <name>` keeps the existing expiry — if it has already passed, push it out with `wg-forge setexpiry <name> <duration>` (or clear it with `never`), otherwise the next limit check will re-disable the client. Expiry time left is shown in `wg-forge list`, `wg-forge show`, and the web dashboard.
 

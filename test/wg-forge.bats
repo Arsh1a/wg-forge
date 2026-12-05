@@ -52,6 +52,22 @@ setup() {
 
 @test "human_to_bytes: bare number treated as bytes" {
   [ "$(human_to_bytes 2048)" = "2048" ]
+  [ "$(human_to_bytes 512B)" = "512" ]
+}
+
+@test "human_to_bytes: short, binary, and terabyte units" {
+  [ "$(human_to_bytes 10G)" = "10737418240" ]
+  [ "$(human_to_bytes 10GiB)" = "10737418240" ]
+  [ "$(human_to_bytes 1TB)" = "1099511627776" ]
+  [ "$(human_to_bytes '5 MB')" = "5242880" ]
+}
+
+@test "human_to_bytes: rejects unknown units and empty input" {
+  ! human_to_bytes 10X
+  ! human_to_bytes 10GBs
+  ! human_to_bytes 1h
+  ! human_to_bytes abc
+  ! human_to_bytes ""
 }
 
 # ── human_to_bytes ↔ bytes_to_human round-trip ──────────────────
@@ -92,9 +108,17 @@ setup() {
   [ "$(duration_to_seconds 3600)" = "3600" ]
 }
 
-@test "duration_to_seconds: empty / non-numeric yields 0" {
-  [ "$(duration_to_seconds '')" = "0" ]
-  [ "$(duration_to_seconds never)" = "0" ]
+@test "duration_to_seconds: explicit seconds and leading zeros" {
+  [ "$(duration_to_seconds 45s)" = "45" ]
+  [ "$(duration_to_seconds 08m)" = "480" ]
+}
+
+@test "duration_to_seconds: rejects unknown units and empty input" {
+  ! duration_to_seconds ''
+  ! duration_to_seconds never
+  ! duration_to_seconds 30days
+  ! duration_to_seconds 1h30m
+  ! duration_to_seconds 10GB
 }
 
 # ── expiry_remaining (date stubbed for determinism) ─────────────

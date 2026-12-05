@@ -19,16 +19,21 @@ bytes_to_human() {
     fi
 }
 
+# Sizes such as 500MB, 10G, 1.5TB, or 2GiB. Units are powers of 1024 and a bare
+# number is bytes. Anything else is rejected.
 human_to_bytes() {
-    local N U
-    N=$(echo "$1" | grep -oE '[0-9]+(\.[0-9]+)?')
-    U=$(echo "$1" | grep -oE '[A-Za-z]+' | tr '[:lower:]' '[:upper:]')
-    case "$U" in
-        GB) printf "%.0f" "$(echo "$N * 1073741824" | bc)" ;;
-        MB) printf "%.0f" "$(echo "$N * 1048576"    | bc)" ;;
-        KB) printf "%.0f" "$(echo "$N * 1024"       | bc)" ;;
-        *)  printf "%.0f" "$N" ;;
+    local IN N MULT
+    IN=$(echo "$1" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
+    [[ "$IN" =~ ^([0-9]+(\.[0-9]+)?)(([KMGT])(I?B)?|B)?$ ]] || return 1
+    N=${BASH_REMATCH[1]}
+    case "${BASH_REMATCH[4]}" in
+        K) MULT=1024 ;;
+        M) MULT=1048576 ;;
+        G) MULT=1073741824 ;;
+        T) MULT=1099511627776 ;;
+        *) MULT=1 ;;
     esac
+    printf "%.0f" "$(echo "$N * $MULT" | bc)"
 }
 
 next_ip() {
@@ -215,13 +220,13 @@ handshake_age() {
 }
 
 # Convert a duration like 30d / 12h / 90m / 2w into seconds. A bare number is
-# treated as seconds. Unknown/empty input yields 0.
+# treated as seconds. Anything else is rejected.
 duration_to_seconds() {
-    local N U
-    N=$(echo "$1" | grep -oE '[0-9]+' | head -1)
-    U=$(echo "$1" | grep -oE '[A-Za-z]+' | tr '[:upper:]' '[:lower:]')
-    [ -z "$N" ] && echo 0 && return
-    case "$U" in
+    local IN N
+    IN=$(echo "$1" | tr '[:upper:]' '[:lower:]')
+    [[ "$IN" =~ ^([0-9]+)([wdhms]?)$ ]] || return 1
+    N=$((10#${BASH_REMATCH[1]}))
+    case "${BASH_REMATCH[2]}" in
         w) echo $((N * 604800)) ;;
         d) echo $((N * 86400))  ;;
         h) echo $((N * 3600))   ;;
@@ -591,6 +596,17 @@ cmd_add() {
         exit 1
     fi
 
+    local LIMIT_BYTES=0
+    if [ -n "$LIMIT" ]; then
+        LIMIT_BYTES=$(human_to_bytes "$LIMIT") || { echo "✗ Invalid limit '$LIMIT' (e.g. 500MB, 10GB, 1TB)"; exit 1; }
+    fi
+
+    local EXPIRY_EPOCH=0 EXPIRY_SECONDS
+    if [ -n "$EXPIRY" ] && [ "$EXPIRY" != "never" ] && [ "$EXPIRY" != "0" ]; then
+        EXPIRY_SECONDS=$(duration_to_seconds "$EXPIRY") || { echo "✗ Invalid expiry '$EXPIRY' (e.g. 90m, 12h, 30d, 2w)"; exit 1; }
+        EXPIRY_EPOCH=$(( $(date +%s) + EXPIRY_SECONDS ))
+    fi
+
     local SUFFIX FULLNAME
     SUFFIX=$(tr -dc 'a-z0-9' < /dev/urandom | head -c 5)
     FULLNAME="${NAME}-${SUFFIX}"
@@ -614,14 +630,6 @@ cmd_add() {
 
     echo "$FULLNAME:$PUB:$IP/32" >> "$CLIENTS_FILE"
     peer_conf_write "$FULLNAME" "$PUB" "$IP"
-
-    local LIMIT_BYTES=0
-    [ -n "$LIMIT" ] && LIMIT_BYTES=$(human_to_bytes "$LIMIT")
-
-    local EXPIRY_EPOCH=0
-    if [ -n "$EXPIRY" ] && [ "$EXPIRY" != "never" ] && [ "$EXPIRY" != "0" ]; then
-        EXPIRY_EPOCH=$(( $(date +%s) + $(duration_to_seconds "$EXPIRY") ))
-    fi
 
     echo "$FULLNAME:$LIMIT_BYTES:0:active:$EXPIRY_EPOCH:0" >> "$LIMITS_FILE"
     file_has "$TOTAL_FILE" "$FULLNAME" || echo "$FULLNAME:0" >> "$TOTAL_FILE"
@@ -813,6 +821,8 @@ cmd_extend() {
     local NAME=$1 EXTRA=$2
     [ -z "$NAME" ] || [ -z "$EXTRA" ] && \
         echo "Usage: wg-forge extend <n> <amount e.g. 10GB>" && exit 1
+    local EXTRA_BYTES
+    EXTRA_BYTES=$(human_to_bytes "$EXTRA") || { echo "✗ Invalid amount '$EXTRA' (e.g. 500MB, 10GB, 1TB)"; exit 1; }
 
     local LINE PUB IP
     LINE=$(file_line "$CLIENTS_FILE" "$NAME")
@@ -821,13 +831,12 @@ cmd_extend() {
     IP=$(echo "$LINE"  | cut -d: -f3)
     account_usage "$NAME" "$PUB"
 
-    local LIM_LINE OLD_LIMIT USED STATUS EXPIRY EXTRA_BYTES NEW_LIMIT
+    local LIM_LINE OLD_LIMIT USED STATUS EXPIRY NEW_LIMIT
     LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
     OLD_LIMIT=$(echo "$LIM_LINE" | cut -d: -f2)
     USED=$(echo "$LIM_LINE"      | cut -d: -f3)
     STATUS=$(echo "$LIM_LINE"    | cut -d: -f4)
     EXPIRY=$(echo "$LIM_LINE"    | cut -d: -f5)
-    EXTRA_BYTES=$(human_to_bytes "$EXTRA")
 
     # An unlimited client gets the extra on top of what it has already used.
     if [ "${OLD_LIMIT:-0}" -gt 0 ]; then
@@ -863,7 +872,9 @@ cmd_setlimit() {
     [ -z "$NAME" ] || [ -z "$LIMIT" ] && \
         echo "Usage: wg-forge setlimit <n> <limit e.g. 10GB>" && exit 1
     file_has "$CLIENTS_FILE" "$NAME" || { echo "✗ Client '$NAME' not found"; exit 1; }
-    lim_set_field "$NAME" 2 "$(human_to_bytes "$LIMIT")"
+    local LIMIT_BYTES
+    LIMIT_BYTES=$(human_to_bytes "$LIMIT") || { echo "✗ Invalid limit '$LIMIT' (e.g. 500MB, 10GB, 1TB)"; exit 1; }
+    lim_set_field "$NAME" 2 "$LIMIT_BYTES"
     echo "✓ Limit for '$NAME' set to $LIMIT"
 }
 
@@ -881,8 +892,9 @@ cmd_setexpiry() {
         return
     fi
 
-    local EPOCH
-    EPOCH=$(( $(date +%s) + $(duration_to_seconds "$WHEN") ))
+    local SECONDS_LEFT EPOCH
+    SECONDS_LEFT=$(duration_to_seconds "$WHEN") || { echo "✗ Invalid duration '$WHEN' (e.g. 90m, 12h, 30d, 2w, or never)"; exit 1; }
+    EPOCH=$(( $(date +%s) + SECONDS_LEFT ))
     lim_set_field "$NAME" 5 "$EPOCH"
     echo "✓ Client '$NAME' will expire in $WHEN  ($(date -d "@$EPOCH" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$EPOCH"))"
 }
