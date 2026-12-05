@@ -6,6 +6,7 @@
 
 VERSION="0.4.8"
 CONFIG_FILE="/etc/wg-forge/config.conf"
+LOCK_FILE="/etc/wg-forge/lock"
 
 # Helpers
 
@@ -62,6 +63,15 @@ atomic_write() {
 }
 
 valid_name() { [[ "$1" =~ ^[a-zA-Z0-9._-]+$ ]]; }
+
+# Commands that change client data hold this lock for their whole run. The
+# data files are replaced on every write, so the lock lives on a separate file
+# in a root-owned directory. Without flock, run unlocked.
+take_lock() {
+    command -v flock >/dev/null 2>&1 || return 0
+    exec 9>>"$LOCK_FILE" || return 0
+    flock "$@" 9
+}
 
 # Client data files hold one "name:field:..." line per client. Names are
 # matched exactly, never as a pattern.
@@ -873,16 +883,6 @@ cmd_regenerate() {
 }
 
 cmd_checklimits() {
-    # The timer fires every 30s; skip this run rather than let two overlapping
-    # runs interleave their rewrites of limits.conf. The lock is taken on the
-    # limits file itself, read-only — a lock file under /run/lock would be
-    # created in a world-writable directory and truncated by this process.
-    # Without flock, fall through and run unlocked rather than skip silently.
-    if command -v flock >/dev/null 2>&1 && [ -f "$LIMITS_FILE" ]; then
-        exec 9<"$LIMITS_FILE"
-        flock -n 9 || exit 0
-    fi
-
     grep -v "^#" "$CLIENTS_FILE" | while IFS=: read -r NAME PUB IP; do
         local INFO RX TX TOTAL LIM_LINE LIMIT_BYTES LAST STATUS EXPIRY
         LIM_LINE=$(file_line "$LIMITS_FILE" "$NAME")
@@ -1113,6 +1113,15 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
                 echo "✗ Invalid name '$2'"
                 exit 1
             fi
+            ;;
+    esac
+
+    case "$1" in
+        add|remove|disable|enable|extend|setlimit|setexpiry|setdns|setroutes|regenerate)
+            take_lock -w 60 || { echo "✗ Another wg-forge command is still running"; exit 1; }
+            ;;
+        checklimits)
+            take_lock -n || exit 0
             ;;
     esac
 
