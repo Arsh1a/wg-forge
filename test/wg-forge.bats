@@ -448,3 +448,21 @@ EOF
   is_expired 1000000
   ! is_expired 1000001
 }
+
+@test "next_ip: ignores clients from an earlier subnet" {
+  WG_SUBNET="10.50.0"
+  CLIENTS_FILE="$BATS_TEST_TMPDIR/clients.conf"
+  cat > "$CLIENTS_FILE" <<'CONF'
+# wg-forge data
+old:PUBA:10.99.0.40/32
+new:PUBB:10.50.0.5/32
+CONF
+  [ "$(next_ip)" = "10.50.0.6" ]
+}
+
+@test "next_ip: a similar subnet does not count" {
+  WG_SUBNET="10.9.0"
+  CLIENTS_FILE="$BATS_TEST_TMPDIR/clients.conf"
+  printf '# wg-forge data\nold:PUBA:10.99.0.40/32\n' > "$CLIENTS_FILE"
+  [ "$(next_ip)" = "10.9.0.3" ]
+}
